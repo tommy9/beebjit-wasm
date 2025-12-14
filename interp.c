@@ -11,7 +11,9 @@
 #include "util.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <stdint.h>
+#include <stdio.h>
 
 enum {
   k_interp_special_debug = 1,
@@ -27,21 +29,18 @@ struct interp_struct {
   struct cpu_driver driver;
   int is_65c12;
 
-  void (*p_memory_written_callback)(void* p);
-  void* p_memory_written_callback_object;
-  int (*p_instruction_callback)(void* p,
-                                uint16_t next_pc,
-                                uint8_t done_opcode,
-                                uint16_t done_addr,
-                                int next_is_irq,
+  void (*p_memory_written_callback)(void *p);
+  void *p_memory_written_callback_object;
+  int (*p_instruction_callback)(void *p, uint16_t next_pc, uint8_t done_opcode,
+                                uint16_t done_addr, int next_is_irq,
                                 int irq_pending);
-  void* p_callback_context;
+  void *p_callback_context;
 
-  uint8_t* p_opcode_mem;
-  uint8_t* p_mem_read;
-  uint8_t* p_mem_write;
+  uint8_t *p_opcode_mem;
+  uint8_t *p_mem_read;
+  uint8_t *p_mem_write;
   int debug_subsystem_active;
-  volatile int* p_debug_interrupt;
+  volatile int *p_debug_interrupt;
 
   uint8_t callback_intf;
   int callback_do_irq;
@@ -49,44 +48,41 @@ struct interp_struct {
   uint64_t counter_bcd;
 };
 
-static void
-interp_destroy(struct cpu_driver* p_cpu_driver) {
+static void interp_destroy(struct cpu_driver *p_cpu_driver) {
   assert(p_cpu_driver->p_funcs->get_flags(p_cpu_driver) & k_cpu_flag_exited);
 
   util_free(p_cpu_driver);
 }
 
-static int
-interp_enter(struct cpu_driver* p_cpu_driver) {
-  struct interp_struct* p_interp = (struct interp_struct*) p_cpu_driver;
+static int interp_enter(struct cpu_driver *p_cpu_driver) {
+  struct interp_struct *p_interp = (struct interp_struct *)p_cpu_driver;
   int64_t countdown = timing_get_countdown(p_interp->driver.p_extra->p_timing);
 
-  (void) interp_enter_with_countdown(p_interp, countdown);
+  (void)interp_enter_with_countdown(p_interp, countdown);
 
   return !!(p_cpu_driver->flags & k_cpu_flag_exited);
 }
 
-static char*
-interp_get_address_info(struct cpu_driver* p_cpu_driver, uint16_t addr) {
-  (void) p_cpu_driver;
-  (void) addr;
+static char *interp_get_address_info(struct cpu_driver *p_cpu_driver,
+                                     uint16_t addr) {
+  (void)p_cpu_driver;
+  (void)addr;
 
   return "ITRP";
 }
 
 static void
-interp_set_memory_written_callback(struct cpu_driver* p_cpu_driver,
-                                   void (*memory_written_callback)(void* p),
-                                   void* p_memory_written_callback_object) {
-  struct interp_struct* p_interp = (struct interp_struct*) p_cpu_driver;
+interp_set_memory_written_callback(struct cpu_driver *p_cpu_driver,
+                                   void (*memory_written_callback)(void *p),
+                                   void *p_memory_written_callback_object) {
+  struct interp_struct *p_interp = (struct interp_struct *)p_cpu_driver;
   p_interp->p_memory_written_callback = memory_written_callback;
   p_interp->p_memory_written_callback_object = p_memory_written_callback_object;
 }
 
-static inline void
-interp_poll_irq_now(int* p_do_irq,
-                    struct state_6502* p_state_6502,
-                    uint8_t intf) {
+static inline void interp_poll_irq_now(int *p_do_irq,
+                                       struct state_6502 *p_state_6502,
+                                       uint8_t intf) {
   if (!p_state_6502->abi_state.irq_fire) {
     return;
   }
@@ -97,9 +93,8 @@ interp_poll_irq_now(int* p_do_irq,
   }
 }
 
-static void
-interp_last_tick_callback(void* p) {
-  struct interp_struct* p_interp = (struct interp_struct*) p;
+static void interp_last_tick_callback(void *p) {
+  struct interp_struct *p_interp = (struct interp_struct *)p;
 
   p_interp->callback_do_irq = 0;
   interp_poll_irq_now(&p_interp->callback_do_irq,
@@ -107,13 +102,12 @@ interp_last_tick_callback(void* p) {
                       p_interp->callback_intf);
 }
 
-static void
-interp_init(struct cpu_driver* p_cpu_driver) {
-  struct interp_struct* p_interp = (struct interp_struct*) p_cpu_driver;
-  struct memory_access* p_memory_access =
-    p_cpu_driver->p_extra->p_memory_access;
-  struct cpu_driver_funcs* p_funcs = p_cpu_driver->p_funcs;
-  struct debug_struct* p_debug = p_cpu_driver->abi.p_debug_object;
+static void interp_init(struct cpu_driver *p_cpu_driver) {
+  struct interp_struct *p_interp = (struct interp_struct *)p_cpu_driver;
+  struct memory_access *p_memory_access =
+      p_cpu_driver->p_extra->p_memory_access;
+  struct cpu_driver_funcs *p_funcs = p_cpu_driver->p_funcs;
+  struct debug_struct *p_debug = p_cpu_driver->abi.p_debug_object;
 
   p_funcs->destroy = interp_destroy;
   p_funcs->enter = interp_enter;
@@ -129,16 +123,13 @@ interp_init(struct cpu_driver* p_cpu_driver) {
   p_interp->debug_subsystem_active = debug_subsystem_active(p_debug);
   p_interp->p_debug_interrupt = debug_get_interrupt(p_debug);
 
-  p_cpu_driver->p_funcs->get_opcode_maps(p_cpu_driver,
-                                         NULL,
-                                         NULL,
-                                         &p_interp->p_opcode_mem,
-                                         NULL);
+  p_cpu_driver->p_funcs->get_opcode_maps(p_cpu_driver, NULL, NULL,
+                                         &p_interp->p_opcode_mem, NULL);
 }
 
-struct cpu_driver*
-interp_create(struct cpu_driver_funcs* p_funcs, int is_65c12) {
-  struct interp_struct* p_interp = util_mallocz(sizeof(struct interp_struct));
+struct cpu_driver *interp_create(struct cpu_driver_funcs *p_funcs,
+                                 int is_65c12) {
+  struct interp_struct *p_interp = util_mallocz(sizeof(struct interp_struct));
 
   p_interp->is_65c12 = is_65c12;
   p_funcs->init = interp_init;
@@ -146,14 +137,9 @@ interp_create(struct cpu_driver_funcs* p_funcs, int is_65c12) {
   return &p_interp->driver;
 }
 
-static inline void
-interp_set_flags(uint8_t flags,
-                 uint8_t* zf,
-                 uint8_t* nf,
-                 uint8_t* cf,
-                 uint8_t* of,
-                 uint8_t* df,
-                 uint8_t* intf) {
+static inline void interp_set_flags(uint8_t flags, uint8_t *zf, uint8_t *nf,
+                                    uint8_t *cf, uint8_t *of, uint8_t *df,
+                                    uint8_t *intf) {
   *zf = ((flags & (1 << k_flag_zero)) != 0);
   *nf = ((flags & (1 << k_flag_negative)) != 0);
   *cf = ((flags & (1 << k_flag_carry)) != 0);
@@ -162,13 +148,8 @@ interp_set_flags(uint8_t flags,
   *intf = ((flags & (1 << k_flag_interrupt)) != 0);
 }
 
-static inline uint8_t
-interp_get_flags(uint8_t zf,
-                 uint8_t nf,
-                 uint8_t cf,
-                 uint8_t of,
-                 uint8_t df,
-                 uint8_t intf) {
+static inline uint8_t interp_get_flags(uint8_t zf, uint8_t nf, uint8_t cf,
+                                       uint8_t of, uint8_t df, uint8_t intf) {
   uint8_t flags = 0;
   flags |= (cf << k_flag_carry);
   flags |= (zf << k_flag_zero);
@@ -180,34 +161,19 @@ interp_get_flags(uint8_t zf,
 }
 
 static inline void
-interp_call_debugger(struct interp_struct* p_interp,
-                     uint8_t* p_a,
-                     uint8_t* p_x,
-                     uint8_t* p_y,
-                     uint8_t* p_s,
-                     uint16_t* p_pc,
-                     uint8_t* p_zf,
-                     uint8_t* p_nf,
-                     uint8_t* p_cf,
-                     uint8_t* p_of,
-                     uint8_t* p_df,
-                     uint8_t* p_intf,
-                     uint16_t irq_vector) {
+interp_call_debugger(struct interp_struct *p_interp, uint8_t *p_a, uint8_t *p_x,
+                     uint8_t *p_y, uint8_t *p_s, uint16_t *p_pc, uint8_t *p_zf,
+                     uint8_t *p_nf, uint8_t *p_cf, uint8_t *p_of, uint8_t *p_df,
+                     uint8_t *p_intf, uint16_t irq_vector) {
   uint8_t flags;
 
-  struct state_6502* p_state_6502 = p_interp->driver.abi.p_state_6502;
-  struct cpu_driver* p_cpu_driver = (struct cpu_driver*) p_interp;
-  void* (*p_debug_callback)(struct cpu_driver*, int) =
+  struct state_6502 *p_state_6502 = p_interp->driver.abi.p_state_6502;
+  struct cpu_driver *p_cpu_driver = (struct cpu_driver *)p_interp;
+  void *(*p_debug_callback)(struct cpu_driver *, int) =
       p_cpu_driver->abi.p_debug_callback;
 
   flags = interp_get_flags(*p_zf, *p_nf, *p_cf, *p_of, *p_df, *p_intf);
-  state_6502_set_registers(p_state_6502,
-                           *p_a,
-                           *p_x,
-                           *p_y,
-                           *p_s,
-                           flags,
-                           *p_pc);
+  state_6502_set_registers(p_state_6502, *p_a, *p_x, *p_y, *p_s, flags, *p_pc);
 
   p_debug_callback(p_cpu_driver, irq_vector);
 
@@ -215,902 +181,888 @@ interp_call_debugger(struct interp_struct* p_interp,
   interp_set_flags(flags, p_zf, p_nf, p_cf, p_of, p_df, p_intf);
 }
 
-static int
-interp_is_branch_opcode(uint8_t opcode) {
+static int interp_is_branch_opcode(uint8_t opcode) {
   if ((!(opcode & 0x0F)) && (opcode & 0x10)) {
     return 1;
   }
   return 0;
 }
 
-static inline void
-interp_check_log_bcd(struct interp_struct* p_interp) {
+static inline void interp_check_log_bcd(struct interp_struct *p_interp) {
   if ((p_interp->counter_bcd % 1000) == 0) {
-    log_do_log(k_log_instruction,
-               k_log_info,
+    log_do_log(k_log_instruction, k_log_info,
                "BCD mode was used (log every 1k)");
   }
   p_interp->counter_bcd++;
 }
 
-#define INTERP_TIMING_ADVANCE(num_cycles)                                     \
-  countdown -= num_cycles;                                                    \
-  countdown = timing_advance_time(p_timing, countdown);                       \
+#define INTERP_TIMING_ADVANCE(num_cycles)                                      \
+  countdown -= num_cycles;                                                     \
+  countdown = timing_advance_time(p_timing, countdown);
 
-#define INTERP_MEMORY_READ(addr_read)                                         \
-  v = memory_read_callback(p_memory_obj, addr_read, pc, 0);                   \
+#define INTERP_MEMORY_READ(addr_read)                                          \
+  v = memory_read_callback(p_memory_obj, addr_read, pc, 0);                    \
   countdown = timing_get_countdown(p_timing);
 
-#define INTERP_MEMORY_READ_POLL_IRQ(addr_read)                                \
-  p_interp->callback_intf = intf;                                             \
-  assert((p_interp->callback_do_irq = -1) == -1);                             \
-  v = memory_read_callback(p_memory_obj, addr_read, pc, 1);                   \
-  do_irq = p_interp->callback_do_irq;                                         \
-  assert(do_irq != -1);                                                       \
+#define INTERP_MEMORY_READ_POLL_IRQ(addr_read)                                 \
+  p_interp->callback_intf = intf;                                              \
+  assert((p_interp->callback_do_irq = -1) == -1);                              \
+  v = memory_read_callback(p_memory_obj, addr_read, pc, 1);                    \
+  do_irq = p_interp->callback_do_irq;                                          \
+  assert(do_irq != -1);                                                        \
   countdown = timing_get_countdown(p_timing);
 
-#define INTERP_MEMORY_WRITE(addr_write)                                       \
-  if (memory_write_callback(p_memory_obj, addr_write, v, pc, 0) != 0) {       \
-    write_callback_from =                                                     \
-        p_memory_access->memory_write_needs_callback_from(p_memory_obj);      \
-    read_callback_from =                                                      \
-        p_memory_access->memory_read_needs_callback_from(p_memory_obj);       \
-    assert(read_callback_from >= write_callback_from);                        \
-  }                                                                           \
+#define INTERP_MEMORY_WRITE(addr_write)                                        \
+  if (memory_write_callback(p_memory_obj, addr_write, v, pc, 0) != 0) {        \
+    write_callback_from =                                                      \
+        p_memory_access->memory_write_needs_callback_from(p_memory_obj);       \
+    read_callback_from =                                                       \
+        p_memory_access->memory_read_needs_callback_from(p_memory_obj);        \
+    assert(read_callback_from >= write_callback_from);                         \
+  }                                                                            \
   countdown = timing_get_countdown(p_timing);
 
-#define INTERP_MEMORY_WRITE_POLL_IRQ(addr_write)                              \
-  p_interp->callback_intf = intf;                                             \
-  assert((p_interp->callback_do_irq = -1) == -1);                             \
-  if (memory_write_callback(p_memory_obj, addr_write, v, pc, 1) != 0) {       \
-    write_callback_from =                                                     \
-        p_memory_access->memory_write_needs_callback_from(p_memory_obj);      \
-    read_callback_from =                                                      \
-        p_memory_access->memory_read_needs_callback_from(p_memory_obj);       \
-    assert(read_callback_from >= write_callback_from);                        \
-  }                                                                           \
-  do_irq = p_interp->callback_do_irq;                                         \
-  assert(do_irq != -1);                                                       \
+#define INTERP_MEMORY_WRITE_POLL_IRQ(addr_write)                               \
+  p_interp->callback_intf = intf;                                              \
+  assert((p_interp->callback_do_irq = -1) == -1);                              \
+  if (memory_write_callback(p_memory_obj, addr_write, v, pc, 1) != 0) {        \
+    write_callback_from =                                                      \
+        p_memory_access->memory_write_needs_callback_from(p_memory_obj);       \
+    read_callback_from =                                                       \
+        p_memory_access->memory_read_needs_callback_from(p_memory_obj);        \
+    assert(read_callback_from >= write_callback_from);                         \
+  }                                                                            \
+  do_irq = p_interp->callback_do_irq;                                          \
+  assert(do_irq != -1);                                                        \
   countdown = timing_get_countdown(p_timing);
 
-#define INTERP_MODE_ABS_READ(INSTR)                                           \
-  addr = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                        \
-  addr <<= 8;                                                                 \
-  addr |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                       \
-  pc += 3;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 4;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(2);                                                 \
-    interp_poll_irq_now(&do_irq, p_state_6502, intf);                         \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    INTERP_MEMORY_READ(addr);                                                 \
-    INSTR;                                                                    \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABS_READ(INSTR)                                            \
+  addr = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                          \
+  addr <<= 8;                                                                  \
+  addr |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                         \
+  pc += 3;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 4;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(2);                                                  \
+    interp_poll_irq_now(&do_irq, p_state_6502, intf);                          \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    INTERP_MEMORY_READ(addr);                                                  \
+    INSTR;                                                                     \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_65c12_BCD_ABS_READ(INSTR)                                 \
-  addr = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                        \
-  addr <<= 8;                                                                 \
-  addr |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                       \
-  pc += 3;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 5;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(3);                                                 \
-    INTERP_MEMORY_READ_POLL_IRQ(addr);                                        \
-    INSTR;                                                                    \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    goto check_irq;                                                           \
+#define INTERP_MODE_65c12_BCD_ABS_READ(INSTR)                                  \
+  addr = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                          \
+  addr <<= 8;                                                                  \
+  addr |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                         \
+  pc += 3;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 5;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(3);                                                  \
+    INTERP_MEMORY_READ_POLL_IRQ(addr);                                         \
+    INSTR;                                                                     \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ABS_WRITE(INSTR)                                          \
-  addr = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                        \
-  addr <<= 8;                                                                 \
-  addr |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                       \
-  pc += 3;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 4;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(2);                                                 \
-    interp_poll_irq_now(&do_irq, p_state_6502, intf);                         \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABS_WRITE(INSTR)                                           \
+  addr = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                          \
+  addr <<= 8;                                                                  \
+  addr |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                         \
+  pc += 3;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 4;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(2);                                                  \
+    interp_poll_irq_now(&do_irq, p_state_6502, intf);                          \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ABS_READ_WRITE(INSTR)                                     \
-  addr = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                        \
-  addr <<= 8;                                                                 \
-  addr |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                       \
-  pc += 3;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 6;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(3);                                                 \
-    INTERP_MEMORY_READ(addr);                                                 \
-    if (is_65c12) {                                                           \
-      v2 = v;                                                                 \
-      INTERP_MEMORY_READ_POLL_IRQ(addr);                                      \
-      v = v2;                                                                 \
-    } else {                                                                  \
-      INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                     \
-    }                                                                         \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABS_READ_WRITE(INSTR)                                      \
+  addr = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                          \
+  addr <<= 8;                                                                  \
+  addr |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                         \
+  pc += 3;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 6;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(3);                                                  \
+    INTERP_MEMORY_READ(addr);                                                  \
+    if (is_65c12) {                                                            \
+      v2 = v;                                                                  \
+      INTERP_MEMORY_READ_POLL_IRQ(addr);                                       \
+      v = v2;                                                                  \
+    } else {                                                                   \
+      INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                      \
+    }                                                                          \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ABr_READ(INSTR, reg_name)                                 \
-  addr_temp = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                   \
-  addr_temp <<= 8;                                                            \
-  addr_temp |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                  \
-  addr = (addr_temp + reg_name);                                              \
-  pc += 3;                                                                    \
-  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                         \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 4;                                              \
-    cycles_this_instruction += page_crossing;                                 \
-  } else {                                                                    \
-    if (page_crossing) {                                                      \
-      if (is_65c12) {                                                         \
-        INTERP_TIMING_ADVANCE(3);                                             \
-        interp_poll_irq_now(&do_irq, p_state_6502, intf);                     \
-        INTERP_TIMING_ADVANCE(1);                                             \
-      } else {                                                                \
-        INTERP_TIMING_ADVANCE(3);                                             \
-        INTERP_MEMORY_READ_POLL_IRQ(addr - 0x100);                            \
-      }                                                                       \
-    } else {                                                                  \
-      INTERP_TIMING_ADVANCE(2);                                               \
-      interp_poll_irq_now(&do_irq, p_state_6502, intf);                       \
-      INTERP_TIMING_ADVANCE(1);                                               \
-    }                                                                         \
-    INTERP_MEMORY_READ(addr);                                                 \
-    INSTR;                                                                    \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABr_READ(INSTR, reg_name)                                  \
+  addr_temp = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                     \
+  addr_temp <<= 8;                                                             \
+  addr_temp |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                    \
+  addr = (addr_temp + reg_name);                                               \
+  pc += 3;                                                                     \
+  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                          \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 4;                                               \
+    cycles_this_instruction += page_crossing;                                  \
+  } else {                                                                     \
+    if (page_crossing) {                                                       \
+      if (is_65c12) {                                                          \
+        INTERP_TIMING_ADVANCE(3);                                              \
+        interp_poll_irq_now(&do_irq, p_state_6502, intf);                      \
+        INTERP_TIMING_ADVANCE(1);                                              \
+      } else {                                                                 \
+        INTERP_TIMING_ADVANCE(3);                                              \
+        INTERP_MEMORY_READ_POLL_IRQ(addr - 0x100);                             \
+      }                                                                        \
+    } else {                                                                   \
+      INTERP_TIMING_ADVANCE(2);                                                \
+      interp_poll_irq_now(&do_irq, p_state_6502, intf);                        \
+      INTERP_TIMING_ADVANCE(1);                                                \
+    }                                                                          \
+    INTERP_MEMORY_READ(addr);                                                  \
+    INSTR;                                                                     \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_65c12_BCD_ABr_READ(INSTR, reg_name)                       \
-  addr_temp = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                   \
-  addr_temp <<= 8;                                                            \
-  addr_temp |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                  \
-  addr = (addr_temp + reg_name);                                              \
-  pc += 3;                                                                    \
-  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                         \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 5;                                              \
-    cycles_this_instruction += page_crossing;                                 \
-  } else {                                                                    \
-    if (page_crossing) {                                                      \
-      INTERP_TIMING_ADVANCE(4);                                               \
-    } else {                                                                  \
-      INTERP_TIMING_ADVANCE(3);                                               \
-    }                                                                         \
-    INTERP_MEMORY_READ_POLL_IRQ(addr);                                        \
-    INSTR;                                                                    \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    goto check_irq;                                                           \
+#define INTERP_MODE_65c12_BCD_ABr_READ(INSTR, reg_name)                        \
+  addr_temp = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                     \
+  addr_temp <<= 8;                                                             \
+  addr_temp |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                    \
+  addr = (addr_temp + reg_name);                                               \
+  pc += 3;                                                                     \
+  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                          \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 5;                                               \
+    cycles_this_instruction += page_crossing;                                  \
+  } else {                                                                     \
+    if (page_crossing) {                                                       \
+      INTERP_TIMING_ADVANCE(4);                                                \
+    } else {                                                                   \
+      INTERP_TIMING_ADVANCE(3);                                                \
+    }                                                                          \
+    INTERP_MEMORY_READ_POLL_IRQ(addr);                                         \
+    INSTR;                                                                     \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ABr_WRITE(INSTR, reg_name)                                \
-  addr_temp = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                   \
-  addr_temp <<= 8;                                                            \
-  addr_temp |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                  \
-  addr = (addr_temp + reg_name);                                              \
-  pc += 3;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 5;                                              \
-  } else {                                                                    \
-    if (is_65c12) {                                                           \
-      /* Quirk! The 65c12 puts out a fully formed address read in this case   \
-       * if there is no page crossing!                                        \
-       */                                                                     \
-      page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                     \
-      INTERP_TIMING_ADVANCE(3);                                               \
-      if (page_crossing) {                                                    \
-        interp_poll_irq_now(&do_irq, p_state_6502, intf);                     \
-        INTERP_TIMING_ADVANCE(1);                                             \
-      } else {                                                                \
-        INTERP_MEMORY_READ_POLL_IRQ(addr);                                    \
-      }                                                                       \
-    } else {                                                                  \
-      addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                     \
-      INTERP_TIMING_ADVANCE(3);                                               \
-      INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                 \
-    }                                                                         \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABr_WRITE(INSTR, reg_name)                                 \
+  addr_temp = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                     \
+  addr_temp <<= 8;                                                             \
+  addr_temp |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                    \
+  addr = (addr_temp + reg_name);                                               \
+  pc += 3;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 5;                                               \
+  } else {                                                                     \
+    if (is_65c12) {                                                            \
+      /* Quirk! The 65c12 puts out a fully formed address read in this case    \
+       * if there is no page crossing!                                         \
+       */                                                                      \
+      page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                      \
+      INTERP_TIMING_ADVANCE(3);                                                \
+      if (page_crossing) {                                                     \
+        interp_poll_irq_now(&do_irq, p_state_6502, intf);                      \
+        INTERP_TIMING_ADVANCE(1);                                              \
+      } else {                                                                 \
+        INTERP_MEMORY_READ_POLL_IRQ(addr);                                     \
+      }                                                                        \
+    } else {                                                                   \
+      addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                      \
+      INTERP_TIMING_ADVANCE(3);                                                \
+      INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                  \
+    }                                                                          \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ABr_WRITE_SHr(INSTR, reg_name)                            \
-  addr_temp = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                   \
-  addr_temp <<= 8;                                                            \
-  addr_temp |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                  \
-  addr = (addr_temp + reg_name);                                              \
-  pc += 3;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 5;                                              \
-  } else {                                                                    \
-    page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                       \
-    addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                       \
-    INTERP_TIMING_ADVANCE(3);                                                 \
-    INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                   \
-    INSTR;                                                                    \
-    if (page_crossing) {                                                      \
-      addr &= 0x00FF;                                                         \
-      p_mem_write[addr] = v;                                                  \
-      INTERP_TIMING_ADVANCE(1);                                               \
-    } else {                                                                  \
-      INTERP_MEMORY_WRITE(addr);                                              \
-    }                                                                         \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABr_WRITE_SHr(INSTR, reg_name)                             \
+  addr_temp = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                     \
+  addr_temp <<= 8;                                                             \
+  addr_temp |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                    \
+  addr = (addr_temp + reg_name);                                               \
+  pc += 3;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 5;                                               \
+  } else {                                                                     \
+    page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                        \
+    addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                        \
+    INTERP_TIMING_ADVANCE(3);                                                  \
+    INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                    \
+    INSTR;                                                                     \
+    if (page_crossing) {                                                       \
+      addr &= 0x00FF;                                                          \
+      p_mem_write[addr] = v;                                                   \
+      INTERP_TIMING_ADVANCE(1);                                                \
+    } else {                                                                   \
+      INTERP_MEMORY_WRITE(addr);                                               \
+    }                                                                          \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ABr_READ_WRITE(INSTR, reg_name)                           \
-  addr_temp = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                   \
-  addr_temp <<= 8;                                                            \
-  addr_temp |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                  \
-  addr = (addr_temp + reg_name);                                              \
-  pc += 3;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 7;                                              \
-  } else {                                                                    \
-    if (is_65c12) {                                                           \
-      /* Quirk! The 65c12 puts out a fully formed address read in this case   \
-       * if there is no page crossing!                                        \
-       */                                                                     \
-      page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                     \
-      if (page_crossing) {                                                    \
-        INTERP_TIMING_ADVANCE(4);                                             \
-      } else {                                                                \
-        INTERP_TIMING_ADVANCE(3);                                             \
-        INTERP_MEMORY_READ(addr);                                             \
-      }                                                                       \
-      INTERP_MEMORY_READ(addr);                                               \
-      v2 = v;                                                                 \
-      INTERP_MEMORY_READ_POLL_IRQ(addr);                                      \
-      v = v2;                                                                 \
-    } else {                                                                  \
-      INTERP_TIMING_ADVANCE(3);                                               \
-      addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                     \
-      INTERP_MEMORY_READ(addr_temp);                                          \
-      INTERP_MEMORY_READ(addr);                                               \
-      INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                     \
-    }                                                                         \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABr_READ_WRITE(INSTR, reg_name)                            \
+  addr_temp = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                     \
+  addr_temp <<= 8;                                                             \
+  addr_temp |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                    \
+  addr = (addr_temp + reg_name);                                               \
+  pc += 3;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 7;                                               \
+  } else {                                                                     \
+    if (is_65c12) {                                                            \
+      /* Quirk! The 65c12 puts out a fully formed address read in this case    \
+       * if there is no page crossing!                                         \
+       */                                                                      \
+      page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                      \
+      if (page_crossing) {                                                     \
+        INTERP_TIMING_ADVANCE(4);                                              \
+      } else {                                                                 \
+        INTERP_TIMING_ADVANCE(3);                                              \
+        INTERP_MEMORY_READ(addr);                                              \
+      }                                                                        \
+      INTERP_MEMORY_READ(addr);                                                \
+      v2 = v;                                                                  \
+      INTERP_MEMORY_READ_POLL_IRQ(addr);                                       \
+      v = v2;                                                                  \
+    } else {                                                                   \
+      INTERP_TIMING_ADVANCE(3);                                                \
+      addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                      \
+      INTERP_MEMORY_READ(addr_temp);                                           \
+      INTERP_MEMORY_READ(addr);                                                \
+      INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                      \
+    }                                                                          \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
 /* An optimization on the 65c12 only. */
-#define INTERP_MODE_ABX_READ_WRITE_6_CYC(INSTR)                               \
-  addr_temp = *(uint8_t*) &p_mem_read[(uint16_t) (pc + 2)];                   \
-  addr_temp <<= 8;                                                            \
-  addr_temp |= *(uint8_t*) &p_mem_read[(uint16_t) (pc + 1)];                  \
-  addr = (addr_temp + x);                                                     \
-  pc += 3;                                                                    \
-  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                         \
-  if (addr < write_callback_from) {                                           \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 6;                                              \
-    cycles_this_instruction += page_crossing;                                 \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(3 + page_crossing);                                 \
-    INTERP_MEMORY_READ(addr);                                                 \
-    v2 = v;                                                                   \
-    INTERP_MEMORY_READ_POLL_IRQ(addr);                                        \
-    v = v2;                                                                   \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ABX_READ_WRITE_6_CYC(INSTR)                                \
+  addr_temp = *(uint8_t *)&p_mem_read[(uint16_t)(pc + 2)];                     \
+  addr_temp <<= 8;                                                             \
+  addr_temp |= *(uint8_t *)&p_mem_read[(uint16_t)(pc + 1)];                    \
+  addr = (addr_temp + x);                                                      \
+  pc += 3;                                                                     \
+  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                          \
+  if (addr < write_callback_from) {                                            \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 6;                                               \
+    cycles_this_instruction += page_crossing;                                  \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(3 + page_crossing);                                  \
+    INTERP_MEMORY_READ(addr);                                                  \
+    v2 = v;                                                                    \
+    INTERP_MEMORY_READ_POLL_IRQ(addr);                                         \
+    v = v2;                                                                    \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_IDX_READ(INSTR)                                           \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  addr += x;                                                                  \
-  addr &= 0xFF;                                                               \
-  addr = ((p_mem_read[(uint8_t) (addr + 1)] << 8) | p_mem_read[addr]);        \
-  pc += 2;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 6;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(4);                                                 \
-    interp_poll_irq_now(&do_irq, p_state_6502, intf);                         \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    INTERP_MEMORY_READ(addr);                                                 \
-    INSTR;                                                                    \
-    goto check_irq;                                                           \
+#define INTERP_MODE_IDX_READ(INSTR)                                            \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  addr += x;                                                                   \
+  addr &= 0xFF;                                                                \
+  addr = ((p_mem_read[(uint8_t)(addr + 1)] << 8) | p_mem_read[addr]);          \
+  pc += 2;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 6;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(4);                                                  \
+    interp_poll_irq_now(&do_irq, p_state_6502, intf);                          \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    INTERP_MEMORY_READ(addr);                                                  \
+    INSTR;                                                                     \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_65c12_BCD_IDX_READ(INSTR)                                 \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  addr += x;                                                                  \
-  addr &= 0xFF;                                                               \
-  addr = ((p_mem_read[(uint8_t) (addr + 1)] << 8) | p_mem_read[addr]);        \
-  pc += 2;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 7;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(5);                                                 \
-    INTERP_MEMORY_READ_POLL_IRQ(addr);                                        \
-    INSTR;                                                                    \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    goto check_irq;                                                           \
+#define INTERP_MODE_65c12_BCD_IDX_READ(INSTR)                                  \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  addr += x;                                                                   \
+  addr &= 0xFF;                                                                \
+  addr = ((p_mem_read[(uint8_t)(addr + 1)] << 8) | p_mem_read[addr]);          \
+  pc += 2;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 7;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(5);                                                  \
+    INTERP_MEMORY_READ_POLL_IRQ(addr);                                         \
+    INSTR;                                                                     \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_IDX_WRITE(INSTR)                                          \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  addr += x;                                                                  \
-  addr &= 0xFF;                                                               \
-  addr = ((p_mem_read[(uint8_t) (addr + 1)] << 8) | p_mem_read[addr]);        \
-  pc += 2;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 6;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(4);                                                 \
-    interp_poll_irq_now(&do_irq, p_state_6502, intf);                         \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_IDX_WRITE(INSTR)                                           \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  addr += x;                                                                   \
+  addr &= 0xFF;                                                                \
+  addr = ((p_mem_read[(uint8_t)(addr + 1)] << 8) | p_mem_read[addr]);          \
+  pc += 2;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 6;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(4);                                                  \
+    interp_poll_irq_now(&do_irq, p_state_6502, intf);                          \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_IDX_READ_WRITE(INSTR)                                     \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  addr += x;                                                                  \
-  addr &= 0xFF;                                                               \
-  addr = ((p_mem_read[(uint8_t) (addr + 1)] << 8) | p_mem_read[addr]);        \
-  pc += 2;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 8;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(5);                                                 \
-    INTERP_MEMORY_READ(addr);                                                 \
-    INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                       \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_IDX_READ_WRITE(INSTR)                                      \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  addr += x;                                                                   \
+  addr &= 0xFF;                                                                \
+  addr = ((p_mem_read[(uint8_t)(addr + 1)] << 8) | p_mem_read[addr]);          \
+  pc += 2;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 8;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(5);                                                  \
+    INTERP_MEMORY_READ(addr);                                                  \
+    INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                        \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ID_READ(INSTR)                                            \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  addr = ((p_mem_read[(uint8_t) (addr + 1)] << 8) | p_mem_read[addr]);        \
-  pc += 2;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 5;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(3);                                                 \
-    interp_poll_irq_now(&do_irq, p_state_6502, intf);                         \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    INTERP_MEMORY_READ(addr);                                                 \
-    INSTR;                                                                    \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ID_READ(INSTR)                                             \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  addr = ((p_mem_read[(uint8_t)(addr + 1)] << 8) | p_mem_read[addr]);          \
+  pc += 2;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 5;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(3);                                                  \
+    interp_poll_irq_now(&do_irq, p_state_6502, intf);                          \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    INTERP_MEMORY_READ(addr);                                                  \
+    INSTR;                                                                     \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_BCD_ID_READ(INSTR)                                        \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  addr = ((p_mem_read[(uint8_t) (addr + 1)] << 8) | p_mem_read[addr]);        \
-  pc += 2;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 6;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(4);                                                 \
-    INTERP_MEMORY_READ_POLL_IRQ(addr);                                        \
-    INSTR;                                                                    \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    goto check_irq;                                                           \
+#define INTERP_MODE_BCD_ID_READ(INSTR)                                         \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  addr = ((p_mem_read[(uint8_t)(addr + 1)] << 8) | p_mem_read[addr]);          \
+  pc += 2;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 6;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(4);                                                  \
+    INTERP_MEMORY_READ_POLL_IRQ(addr);                                         \
+    INSTR;                                                                     \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ID_WRITE(INSTR)                                           \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  addr = ((p_mem_read[(uint8_t) (addr + 1)] << 8) | p_mem_read[addr]);        \
-  pc += 2;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 5;                                              \
-  } else {                                                                    \
-    INTERP_TIMING_ADVANCE(3);                                                 \
-    interp_poll_irq_now(&do_irq, p_state_6502, intf);                         \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_ID_WRITE(INSTR)                                            \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  addr = ((p_mem_read[(uint8_t)(addr + 1)] << 8) | p_mem_read[addr]);          \
+  pc += 2;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 5;                                               \
+  } else {                                                                     \
+    INTERP_TIMING_ADVANCE(3);                                                  \
+    interp_poll_irq_now(&do_irq, p_state_6502, intf);                          \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_IDY_READ(INSTR)                                           \
-  addr_temp = p_mem_read[(uint16_t) (pc + 1)];                                \
-  addr_temp = ((p_mem_read[(uint8_t) (addr_temp + 1)] << 8) |                 \
-      p_mem_read[addr_temp]);                                                 \
-  addr = (addr_temp + y);                                                     \
-  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                         \
-  pc += 2;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 5;                                              \
-    cycles_this_instruction += page_crossing;                                 \
-  } else {                                                                    \
-    if (page_crossing) {                                                      \
-      if (is_65c12) {                                                         \
-        INTERP_TIMING_ADVANCE(4);                                             \
-        interp_poll_irq_now(&do_irq, p_state_6502, intf);                     \
-        INTERP_TIMING_ADVANCE(1);                                             \
-      } else {                                                                \
-        INTERP_TIMING_ADVANCE(4);                                             \
-        INTERP_MEMORY_READ_POLL_IRQ(addr - 0x100);                            \
-      }                                                                       \
-    } else {                                                                  \
-      INTERP_TIMING_ADVANCE(3);                                               \
-      interp_poll_irq_now(&do_irq, p_state_6502, intf);                       \
-      INTERP_TIMING_ADVANCE(1);                                               \
-    }                                                                         \
-    INTERP_MEMORY_READ(addr);                                                 \
-    INSTR;                                                                    \
-    goto check_irq;                                                           \
+#define INTERP_MODE_IDY_READ(INSTR)                                            \
+  addr_temp = p_mem_read[(uint16_t)(pc + 1)];                                  \
+  addr_temp =                                                                  \
+      ((p_mem_read[(uint8_t)(addr_temp + 1)] << 8) | p_mem_read[addr_temp]);   \
+  addr = (addr_temp + y);                                                      \
+  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                          \
+  pc += 2;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 5;                                               \
+    cycles_this_instruction += page_crossing;                                  \
+  } else {                                                                     \
+    if (page_crossing) {                                                       \
+      if (is_65c12) {                                                          \
+        INTERP_TIMING_ADVANCE(4);                                              \
+        interp_poll_irq_now(&do_irq, p_state_6502, intf);                      \
+        INTERP_TIMING_ADVANCE(1);                                              \
+      } else {                                                                 \
+        INTERP_TIMING_ADVANCE(4);                                              \
+        INTERP_MEMORY_READ_POLL_IRQ(addr - 0x100);                             \
+      }                                                                        \
+    } else {                                                                   \
+      INTERP_TIMING_ADVANCE(3);                                                \
+      interp_poll_irq_now(&do_irq, p_state_6502, intf);                        \
+      INTERP_TIMING_ADVANCE(1);                                                \
+    }                                                                          \
+    INTERP_MEMORY_READ(addr);                                                  \
+    INSTR;                                                                     \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_65c12_BCD_IDY_READ(INSTR)                                 \
-  addr_temp = p_mem_read[(uint16_t) (pc + 1)];                                \
-  addr_temp = ((p_mem_read[(uint8_t) (addr_temp + 1)] << 8) |                 \
-      p_mem_read[addr_temp]);                                                 \
-  addr = (addr_temp + y);                                                     \
-  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                         \
-  pc += 2;                                                                    \
-  if (addr < read_callback_from) {                                            \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    cycles_this_instruction = 6;                                              \
-    cycles_this_instruction += page_crossing;                                 \
-  } else {                                                                    \
-    if (page_crossing) {                                                      \
-      INTERP_TIMING_ADVANCE(5);                                               \
-    } else {                                                                  \
-      INTERP_TIMING_ADVANCE(4);                                               \
-    }                                                                         \
-    INTERP_MEMORY_READ_POLL_IRQ(addr);                                        \
-    INSTR;                                                                    \
-    INTERP_TIMING_ADVANCE(1);                                                 \
-    goto check_irq;                                                           \
+#define INTERP_MODE_65c12_BCD_IDY_READ(INSTR)                                  \
+  addr_temp = p_mem_read[(uint16_t)(pc + 1)];                                  \
+  addr_temp =                                                                  \
+      ((p_mem_read[(uint8_t)(addr_temp + 1)] << 8) | p_mem_read[addr_temp]);   \
+  addr = (addr_temp + y);                                                      \
+  page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                          \
+  pc += 2;                                                                     \
+  if (addr < read_callback_from) {                                             \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    cycles_this_instruction = 6;                                               \
+    cycles_this_instruction += page_crossing;                                  \
+  } else {                                                                     \
+    if (page_crossing) {                                                       \
+      INTERP_TIMING_ADVANCE(5);                                                \
+    } else {                                                                   \
+      INTERP_TIMING_ADVANCE(4);                                                \
+    }                                                                          \
+    INTERP_MEMORY_READ_POLL_IRQ(addr);                                         \
+    INSTR;                                                                     \
+    INTERP_TIMING_ADVANCE(1);                                                  \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_IDY_WRITE(INSTR)                                          \
-  addr_temp = p_mem_read[(uint16_t) (pc + 1)];                                \
-  addr_temp = ((p_mem_read[(uint8_t) (addr_temp + 1)] << 8) |                 \
-      p_mem_read[addr_temp]);                                                 \
-  addr = (addr_temp + y);                                                     \
-  pc += 2;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 6;                                              \
-  } else {                                                                    \
-    if (is_65c12) {                                                           \
-      INTERP_TIMING_ADVANCE(4);                                               \
-      interp_poll_irq_now(&do_irq, p_state_6502, intf);                       \
-      INTERP_TIMING_ADVANCE(1);                                               \
-    } else {                                                                  \
-      addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                     \
-      INTERP_TIMING_ADVANCE(4);                                               \
-      INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                 \
-    }                                                                         \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_IDY_WRITE(INSTR)                                           \
+  addr_temp = p_mem_read[(uint16_t)(pc + 1)];                                  \
+  addr_temp =                                                                  \
+      ((p_mem_read[(uint8_t)(addr_temp + 1)] << 8) | p_mem_read[addr_temp]);   \
+  addr = (addr_temp + y);                                                      \
+  pc += 2;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 6;                                               \
+  } else {                                                                     \
+    if (is_65c12) {                                                            \
+      INTERP_TIMING_ADVANCE(4);                                                \
+      interp_poll_irq_now(&do_irq, p_state_6502, intf);                        \
+      INTERP_TIMING_ADVANCE(1);                                                \
+    } else {                                                                   \
+      addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                      \
+      INTERP_TIMING_ADVANCE(4);                                                \
+      INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                  \
+    }                                                                          \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_IDY_WRITE_AHX(INSTR)                                      \
-  addr_temp = p_mem_read[(uint16_t) (pc + 1)];                                \
-  addr_temp = ((p_mem_read[(uint8_t) (addr_temp + 1)] << 8) |                 \
-      p_mem_read[addr_temp]);                                                 \
-  addr = (addr_temp + y);                                                     \
-  pc += 2;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 6;                                              \
-  } else {                                                                    \
-    page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                       \
-    addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                       \
-    INTERP_TIMING_ADVANCE(4);                                                 \
-    INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                   \
-    INSTR;                                                                    \
-    if (page_crossing) {                                                      \
-      addr &= 0x00FF;                                                         \
-      p_mem_write[addr] = v;                                                  \
-      INTERP_TIMING_ADVANCE(1);                                               \
-    } else {                                                                  \
-      INTERP_MEMORY_WRITE(addr);                                              \
-    }                                                                         \
-    goto check_irq;                                                           \
+#define INTERP_MODE_IDY_WRITE_AHX(INSTR)                                       \
+  addr_temp = p_mem_read[(uint16_t)(pc + 1)];                                  \
+  addr_temp =                                                                  \
+      ((p_mem_read[(uint8_t)(addr_temp + 1)] << 8) | p_mem_read[addr_temp]);   \
+  addr = (addr_temp + y);                                                      \
+  pc += 2;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 6;                                               \
+  } else {                                                                     \
+    page_crossing = !!((addr_temp >> 8) ^ (addr >> 8));                        \
+    addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                        \
+    INTERP_TIMING_ADVANCE(4);                                                  \
+    INTERP_MEMORY_READ_POLL_IRQ(addr_temp);                                    \
+    INSTR;                                                                     \
+    if (page_crossing) {                                                       \
+      addr &= 0x00FF;                                                          \
+      p_mem_write[addr] = v;                                                   \
+      INTERP_TIMING_ADVANCE(1);                                                \
+    } else {                                                                   \
+      INTERP_MEMORY_WRITE(addr);                                               \
+    }                                                                          \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_IDY_READ_WRITE(INSTR)                                     \
-  addr_temp = p_mem_read[(uint16_t) (pc + 1)];                                \
-  addr_temp = ((p_mem_read[(uint8_t) (addr_temp + 1)] << 8) |                 \
-      p_mem_read[addr_temp]);                                                 \
-  addr = (addr_temp + y);                                                     \
-  pc += 2;                                                                    \
-  if (addr < write_callback_from) {                                           \
-    v = p_mem_read[addr];                                                     \
-    INSTR;                                                                    \
-    p_mem_write[addr] = v;                                                    \
-    cycles_this_instruction = 8;                                              \
-  } else {                                                                    \
-    addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                       \
-    INTERP_TIMING_ADVANCE(4);                                                 \
-    INTERP_MEMORY_READ(addr_temp);                                            \
-    INTERP_MEMORY_READ(addr);                                                 \
-    INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                       \
-    INSTR;                                                                    \
-    INTERP_MEMORY_WRITE(addr);                                                \
-    goto check_irq;                                                           \
+#define INTERP_MODE_IDY_READ_WRITE(INSTR)                                      \
+  addr_temp = p_mem_read[(uint16_t)(pc + 1)];                                  \
+  addr_temp =                                                                  \
+      ((p_mem_read[(uint8_t)(addr_temp + 1)] << 8) | p_mem_read[addr_temp]);   \
+  addr = (addr_temp + y);                                                      \
+  pc += 2;                                                                     \
+  if (addr < write_callback_from) {                                            \
+    v = p_mem_read[addr];                                                      \
+    INSTR;                                                                     \
+    p_mem_write[addr] = v;                                                     \
+    cycles_this_instruction = 8;                                               \
+  } else {                                                                     \
+    addr_temp = ((addr & 0xFF) | (addr_temp & 0xFF00));                        \
+    INTERP_TIMING_ADVANCE(4);                                                  \
+    INTERP_MEMORY_READ(addr_temp);                                             \
+    INTERP_MEMORY_READ(addr);                                                  \
+    INTERP_MEMORY_WRITE_POLL_IRQ(addr);                                        \
+    INSTR;                                                                     \
+    INTERP_MEMORY_WRITE(addr);                                                 \
+    goto check_irq;                                                            \
   }
 
-#define INTERP_MODE_ZPG_READ(INSTR)                                           \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  pc += 2;                                                                    \
-  v = p_mem_read[addr];                                                       \
-  INSTR;                                                                      \
+#define INTERP_MODE_ZPG_READ(INSTR)                                            \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  pc += 2;                                                                     \
+  v = p_mem_read[addr];                                                        \
+  INSTR;                                                                       \
   cycles_this_instruction = 3;
 
-#define INTERP_MODE_ZPG_READ_WRITE(INSTR)                                     \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  pc += 2;                                                                    \
-  v = p_mem_read[addr];                                                       \
-  INSTR;                                                                      \
-  p_mem_write[addr] = v;                                                      \
+#define INTERP_MODE_ZPG_READ_WRITE(INSTR)                                      \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  pc += 2;                                                                     \
+  v = p_mem_read[addr];                                                        \
+  INSTR;                                                                       \
+  p_mem_write[addr] = v;                                                       \
   cycles_this_instruction = 5;
 
-#define INTERP_MODE_ZPG_WRITE(INSTR)                                          \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  pc += 2;                                                                    \
-  INSTR;                                                                      \
-  p_mem_write[addr] = v;                                                      \
+#define INTERP_MODE_ZPG_WRITE(INSTR)                                           \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  pc += 2;                                                                     \
+  INSTR;                                                                       \
+  p_mem_write[addr] = v;                                                       \
   cycles_this_instruction = 3;
 
-#define INTERP_MODE_ZPr_READ(INSTR, reg_name)                                 \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  pc += 2;                                                                    \
-  addr += reg_name;                                                           \
-  addr &= 0xFF;                                                               \
-  v = p_mem_read[addr];                                                       \
-  INSTR;                                                                      \
+#define INTERP_MODE_ZPr_READ(INSTR, reg_name)                                  \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  pc += 2;                                                                     \
+  addr += reg_name;                                                            \
+  addr &= 0xFF;                                                                \
+  v = p_mem_read[addr];                                                        \
+  INSTR;                                                                       \
   cycles_this_instruction = 4;
 
-#define INTERP_MODE_ZPr_WRITE(INSTR, reg_name)                                \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  pc += 2;                                                                    \
-  addr += reg_name;                                                           \
-  addr &= 0xFF;                                                               \
-  INSTR;                                                                      \
-  p_mem_write[addr] = v;                                                      \
+#define INTERP_MODE_ZPr_WRITE(INSTR, reg_name)                                 \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  pc += 2;                                                                     \
+  addr += reg_name;                                                            \
+  addr &= 0xFF;                                                                \
+  INSTR;                                                                       \
+  p_mem_write[addr] = v;                                                       \
   cycles_this_instruction = 4;
 
-#define INTERP_MODE_ZPX_READ_WRITE(INSTR)                                     \
-  addr = p_mem_read[(uint16_t) (pc + 1)];                                     \
-  pc += 2;                                                                    \
-  addr += x;                                                                  \
-  addr &= 0xFF;                                                               \
-  v = p_mem_read[addr];                                                       \
-  INSTR;                                                                      \
-  p_mem_write[addr] = v;                                                      \
+#define INTERP_MODE_ZPX_READ_WRITE(INSTR)                                      \
+  addr = p_mem_read[(uint16_t)(pc + 1)];                                       \
+  pc += 2;                                                                     \
+  addr += x;                                                                   \
+  addr &= 0xFF;                                                                \
+  v = p_mem_read[addr];                                                        \
+  INSTR;                                                                       \
+  p_mem_write[addr] = v;                                                       \
   cycles_this_instruction = 6;
 
-#define INTERP_LOAD_NZ_FLAGS(reg_name)                                        \
-  nf = !!(reg_name & 0x80);                                                   \
+#define INTERP_LOAD_NZ_FLAGS(reg_name)                                         \
+  nf = !!(reg_name & 0x80);                                                    \
   zf = (reg_name == 0);
 
-#define INTERP_INSTR_BRANCH(condition)                                        \
-  v = p_mem_read[(uint16_t) (pc + 1)];                                        \
-  cycles_this_instruction = 2;                                                \
-  pc += 2;                                                                    \
-  if (condition) {                                                            \
-    addr_temp = pc;                                                           \
-    cycles_this_instruction++;                                                \
-    pc = (uint16_t) ((int) addr_temp + (int8_t) v);                           \
-    /* Add a cycle if the branch crossed a page. */                           \
-    if ((pc >> 8) ^ (addr_temp >> 8)) {                                       \
-      cycles_this_instruction++;                                              \
-    }                                                                         \
+#define INTERP_INSTR_BRANCH(condition)                                         \
+  v = p_mem_read[(uint16_t)(pc + 1)];                                          \
+  cycles_this_instruction = 2;                                                 \
+  pc += 2;                                                                     \
+  if (condition) {                                                             \
+    addr_temp = pc;                                                            \
+    cycles_this_instruction++;                                                 \
+    pc = (uint16_t)((int)addr_temp + (int8_t)v);                               \
+    /* Add a cycle if the branch crossed a page. */                            \
+    if ((pc >> 8) ^ (addr_temp >> 8)) {                                        \
+      cycles_this_instruction++;                                               \
+    }                                                                          \
   }
 
-#define INTERP_INSTR_ADC()                                                    \
-  temp_int = (a + v + cf);                                                    \
-  cf = (temp_int >> 8);                                                       \
-  INTERP_LOAD_NZ_FLAGS((temp_int & 0xFF));                                    \
-  /* http://www.righto.com/2012/12/the-6502-overflow-flag-explained.html */   \
-  of = !!((a ^ temp_int) & (v ^ temp_int) & 0x80);                            \
+#define INTERP_INSTR_ADC()                                                     \
+  temp_int = (a + v + cf);                                                     \
+  cf = (temp_int >> 8);                                                        \
+  INTERP_LOAD_NZ_FLAGS((temp_int & 0xFF));                                     \
+  /* http://www.righto.com/2012/12/the-6502-overflow-flag-explained.html */    \
+  of = !!((a ^ temp_int) & (v ^ temp_int) & 0x80);                             \
   a = temp_int;
 
-#define INTERP_INSTR_BCD_ADC()                                                \
-  interp_check_log_bcd(p_interp);                                             \
-  temp_int = (a + v + cf);                                                    \
-  zf = !(temp_int & 0xFF);                                                    \
-  /* Fix up decimal carry on first nibble. */                                 \
-  int decimal_carry = ((a & 0x0F) + (v & 0x0F) + cf);                         \
-  if (decimal_carry >= 0x0A) {                                                \
-    temp_int += 0x06;                                                         \
-    if (decimal_carry >= 0x1A) {                                              \
-      temp_int -= 0x10;                                                       \
-    }                                                                         \
-  }                                                                           \
-  /* http://www.righto.com/2012/12/the-6502-overflow-flag-explained.html */   \
-  of = !!((a ^ temp_int) & (v ^ temp_int) & 0x80);                            \
-  nf = !!(temp_int & 0x80);                                                   \
-  if (temp_int >= 0xA0) {                                                     \
-    temp_int += 0x60;                                                         \
-  }                                                                           \
-  cf = (temp_int >= 0x100);                                                   \
+#define INTERP_INSTR_BCD_ADC()                                                 \
+  interp_check_log_bcd(p_interp);                                              \
+  temp_int = (a + v + cf);                                                     \
+  zf = !(temp_int & 0xFF);                                                     \
+  /* Fix up decimal carry on first nibble. */                                  \
+  int decimal_carry = ((a & 0x0F) + (v & 0x0F) + cf);                          \
+  if (decimal_carry >= 0x0A) {                                                 \
+    temp_int += 0x06;                                                          \
+    if (decimal_carry >= 0x1A) {                                               \
+      temp_int -= 0x10;                                                        \
+    }                                                                          \
+  }                                                                            \
+  /* http://www.righto.com/2012/12/the-6502-overflow-flag-explained.html */    \
+  of = !!((a ^ temp_int) & (v ^ temp_int) & 0x80);                             \
+  nf = !!(temp_int & 0x80);                                                    \
+  if (temp_int >= 0xA0) {                                                      \
+    temp_int += 0x60;                                                          \
+  }                                                                            \
+  cf = (temp_int >= 0x100);                                                    \
   a = temp_int;
 
-#define INTERP_INSTR_AHX()                                                    \
-  v = (a & x & ((addr >> 8) + 1));
+#define INTERP_INSTR_AHX() v = (a & x & ((addr >> 8) + 1));
 
-#define INTERP_INSTR_AND()                                                    \
-  a &= v;                                                                     \
+#define INTERP_INSTR_AND()                                                     \
+  a &= v;                                                                      \
   INTERP_LOAD_NZ_FLAGS(a);
 
-#define INTERP_INSTR_ARR()                                                    \
-  /* Logic from jsbeeb. */                                                    \
-  if (df) {                                                                   \
-    temp_int = (a & v);                                                       \
-    ah = (temp_int >> 4);                                                     \
-    al = (temp_int & 0x0F);                                                   \
-    nf = cf;                                                                  \
-    a = (temp_int >> 1);                                                      \
-    if (cf) {                                                                 \
-      a |= 0x80;                                                              \
-    }                                                                         \
-    zf = !a;                                                                  \
-    of = !!((temp_int ^ a) & 0x40);                                           \
-    if ((al + (al & 1)) > 5) {                                                \
-      a = ((a & 0xF0) | ((a + 6) & 0x0F));                                    \
-    }                                                                         \
-    cf = ((ah + (ah & 1)) > 5);                                               \
-    if (cf) {                                                                 \
-      a = ((a + 0x60) & 0xFF);                                                \
-    }                                                                         \
-  } else {                                                                    \
-    a = (a & v);                                                              \
-    of = !!(((a >> 7) ^ (a >> 6)) & 0x01);                                    \
-    a >>= 1;                                                                  \
-    a += (cf << 7);                                                           \
-    INTERP_LOAD_NZ_FLAGS(a);                                                  \
-    cf = !!(a & 0x40);                                                        \
+#define INTERP_INSTR_ARR()                                                     \
+  /* Logic from jsbeeb. */                                                     \
+  if (df) {                                                                    \
+    temp_int = (a & v);                                                        \
+    ah = (temp_int >> 4);                                                      \
+    al = (temp_int & 0x0F);                                                    \
+    nf = cf;                                                                   \
+    a = (temp_int >> 1);                                                       \
+    if (cf) {                                                                  \
+      a |= 0x80;                                                               \
+    }                                                                          \
+    zf = !a;                                                                   \
+    of = !!((temp_int ^ a) & 0x40);                                            \
+    if ((al + (al & 1)) > 5) {                                                 \
+      a = ((a & 0xF0) | ((a + 6) & 0x0F));                                     \
+    }                                                                          \
+    cf = ((ah + (ah & 1)) > 5);                                                \
+    if (cf) {                                                                  \
+      a = ((a + 0x60) & 0xFF);                                                 \
+    }                                                                          \
+  } else {                                                                     \
+    a = (a & v);                                                               \
+    of = !!(((a >> 7) ^ (a >> 6)) & 0x01);                                     \
+    a >>= 1;                                                                   \
+    a += (cf << 7);                                                            \
+    INTERP_LOAD_NZ_FLAGS(a);                                                   \
+    cf = !!(a & 0x40);                                                         \
   }
 
-#define INTERP_INSTR_ASL()                                                    \
-  cf = !!(v & 0x80);                                                          \
-  v <<= 1;                                                                    \
+#define INTERP_INSTR_ASL()                                                     \
+  cf = !!(v & 0x80);                                                           \
+  v <<= 1;                                                                     \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_BIT()                                                    \
-  zf = !(a & v);                                                              \
-  nf = !!(v & 0x80);                                                          \
+#define INTERP_INSTR_BIT()                                                     \
+  zf = !(a & v);                                                               \
+  nf = !!(v & 0x80);                                                           \
   of = !!(v & 0x40);
 
-#define INTERP_INSTR_CMP(reg_name)                                            \
-  cf = (reg_name >= v);                                                       \
-  v = (reg_name - v);                                                         \
+#define INTERP_INSTR_CMP(reg_name)                                             \
+  cf = (reg_name >= v);                                                        \
+  v = (reg_name - v);                                                          \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_DCP()                                                    \
-  v--;                                                                        \
-  INTERP_LOAD_NZ_FLAGS((a - v));                                              \
+#define INTERP_INSTR_DCP()                                                     \
+  v--;                                                                         \
+  INTERP_LOAD_NZ_FLAGS((a - v));                                               \
   cf = (a >= v);
 
-#define INTERP_INSTR_DEC()                                                    \
-  v--;                                                                        \
+#define INTERP_INSTR_DEC()                                                     \
+  v--;                                                                         \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_EOR()                                                    \
-  a ^= v;                                                                     \
+#define INTERP_INSTR_EOR()                                                     \
+  a ^= v;                                                                      \
   INTERP_LOAD_NZ_FLAGS(a);
 
-#define INTERP_INSTR_INC()                                                    \
-  v++;                                                                        \
+#define INTERP_INSTR_INC()                                                     \
+  v++;                                                                         \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_ISC()                                                    \
-  v++;                                                                        \
-  v2 = v;                                                                     \
-  if (df) {                                                                   \
-    INTERP_INSTR_BCD_SBC();                                                   \
-  } else {                                                                    \
-    INTERP_INSTR_SBC();                                                       \
-  }                                                                           \
+#define INTERP_INSTR_ISC()                                                     \
+  v++;                                                                         \
+  v2 = v;                                                                      \
+  if (df) {                                                                    \
+    INTERP_INSTR_BCD_SBC();                                                    \
+  } else {                                                                     \
+    INTERP_INSTR_SBC();                                                        \
+  }                                                                            \
   v = v2;
 
-#define INTERP_INSTR_KIL()                                                    \
-  if (!(special_checks & k_interp_special_KIL)) {                             \
-    log_do_log(k_log_instruction,                                             \
-               k_log_info,                                                    \
-               "entering KIL state, pc $%.4x opcode $%.2x",                   \
-               pc,                                                            \
-               opcode);                                                       \
-  }                                                                           \
-  special_checks |= k_interp_special_KIL;                                     \
+#define INTERP_INSTR_KIL()                                                     \
+  if (!(special_checks & k_interp_special_KIL)) {                              \
+    log_do_log(k_log_instruction, k_log_info,                                  \
+               "entering KIL state, pc $%.4x opcode $%.2x", pc, opcode);       \
+  }                                                                            \
+  special_checks |= k_interp_special_KIL;                                      \
   cycles_this_instruction = 7;
 
-#define INTERP_INSTR_LAS()                                                    \
-  a = (s & v);                                                                \
-  x = a;                                                                      \
-  s = a;                                                                      \
+#define INTERP_INSTR_LAS()                                                     \
+  a = (s & v);                                                                 \
+  x = a;                                                                       \
+  s = a;                                                                       \
   INTERP_LOAD_NZ_FLAGS(a);
 
-#define INTERP_INSTR_LAX()                                                    \
-  a = v;                                                                      \
-  x = v;                                                                      \
+#define INTERP_INSTR_LAX()                                                     \
+  a = v;                                                                       \
+  x = v;                                                                       \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_LDA()                                                    \
-  a = v;                                                                      \
+#define INTERP_INSTR_LDA()                                                     \
+  a = v;                                                                       \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_LDX()                                                    \
-  x = v;                                                                      \
+#define INTERP_INSTR_LDX()                                                     \
+  x = v;                                                                       \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_LDY()                                                    \
-  y = v;                                                                      \
+#define INTERP_INSTR_LDY()                                                     \
+  y = v;                                                                       \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_LSR()                                                    \
-  cf = (v & 0x01);                                                            \
-  v >>= 1;                                                                    \
+#define INTERP_INSTR_LSR()                                                     \
+  cf = (v & 0x01);                                                             \
+  v >>= 1;                                                                     \
   INTERP_LOAD_NZ_FLAGS(v);
 
 #define INTERP_INSTR_NOP()
 
-#define INTERP_INSTR_ORA()                                                    \
-  a |= v;                                                                     \
+#define INTERP_INSTR_ORA()                                                     \
+  a |= v;                                                                      \
   INTERP_LOAD_NZ_FLAGS(a);
 
-#define INTERP_INSTR_RLA()                                                    \
-  temp_int = cf;                                                              \
-  cf = !!(v & 0x80);                                                          \
-  v <<= 1;                                                                    \
-  v |= temp_int;                                                              \
-  a &= v;                                                                     \
+#define INTERP_INSTR_RLA()                                                     \
+  temp_int = cf;                                                               \
+  cf = !!(v & 0x80);                                                           \
+  v <<= 1;                                                                     \
+  v |= temp_int;                                                               \
+  a &= v;                                                                      \
   INTERP_LOAD_NZ_FLAGS(a);
 
-#define INTERP_INSTR_ROL()                                                    \
-  temp_int = cf;                                                              \
-  cf = !!(v & 0x80);                                                          \
-  v <<= 1;                                                                    \
-  v |= temp_int;                                                              \
+#define INTERP_INSTR_ROL()                                                     \
+  temp_int = cf;                                                               \
+  cf = !!(v & 0x80);                                                           \
+  v <<= 1;                                                                     \
+  v |= temp_int;                                                               \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_ROR()                                                    \
-  temp_int = cf;                                                              \
-  cf = (v & 0x01);                                                            \
-  v >>= 1;                                                                    \
-  v |= (temp_int << 7);                                                       \
+#define INTERP_INSTR_ROR()                                                     \
+  temp_int = cf;                                                               \
+  cf = (v & 0x01);                                                             \
+  v >>= 1;                                                                     \
+  v |= (temp_int << 7);                                                        \
   INTERP_LOAD_NZ_FLAGS(v);
 
-#define INTERP_INSTR_RRA()                                                    \
-  temp_int = cf;                                                              \
-  cf = (v & 0x01);                                                            \
-  v >>= 1;                                                                    \
-  v |= (temp_int << 7);                                                       \
-  if (df) {                                                                   \
-    INTERP_INSTR_BCD_ADC();                                                   \
-  } else {                                                                    \
-    INTERP_INSTR_ADC();                                                       \
+#define INTERP_INSTR_RRA()                                                     \
+  temp_int = cf;                                                               \
+  cf = (v & 0x01);                                                             \
+  v >>= 1;                                                                     \
+  v |= (temp_int << 7);                                                        \
+  if (df) {                                                                    \
+    INTERP_INSTR_BCD_ADC();                                                    \
+  } else {                                                                     \
+    INTERP_INSTR_ADC();                                                        \
   }
 
-#define INTERP_INSTR_SAX()                                                    \
-  v = (a & x);
+#define INTERP_INSTR_SAX() v = (a & x);
 
-#define INTERP_INSTR_SBC()                                                    \
-  /* http://www.righto.com/2012/12/the-6502-overflow-flag-explained.html */   \
-  /* "SBC simply takes the ones complement of the second value and then       \
-   * performs an ADC"                                                         \
-   */                                                                         \
-  v = ~v;                                                                     \
+#define INTERP_INSTR_SBC()                                                     \
+  /* http://www.righto.com/2012/12/the-6502-overflow-flag-explained.html */    \
+  /* "SBC simply takes the ones complement of the second value and then        \
+   * performs an ADC"                                                          \
+   */                                                                          \
+  v = ~v;                                                                      \
   INTERP_INSTR_ADC();
 
-#define INTERP_INSTR_BCD_SBC()                                                \
-  interp_check_log_bcd(p_interp);                                             \
-  /* Logic from jsbeeb. */                                                    \
-  temp_int = (a - v - !cf);                                                   \
-  al = ((a & 0x0F) - (v & 0x0F) - !cf);                                       \
-  ah = ((a >> 4) - (v >> 4));                                                 \
-  if (al & 0x10) {                                                            \
-    al = ((al - 6) & 0x0F);                                                   \
-    ah--;                                                                     \
-  }                                                                           \
-  if (ah & 0x10) {                                                            \
-    ah = ((ah - 6) & 0x0F);                                                   \
-  }                                                                           \
-  cf = !(temp_int & 0x100);                                                   \
-  INTERP_LOAD_NZ_FLAGS((temp_int & 0xFF));                                    \
-  of = !!((a ^ temp_int) & (v ^ a) & 0x80);                                   \
+#define INTERP_INSTR_BCD_SBC()                                                 \
+  interp_check_log_bcd(p_interp);                                              \
+  /* Logic from jsbeeb. */                                                     \
+  temp_int = (a - v - !cf);                                                    \
+  al = ((a & 0x0F) - (v & 0x0F) - !cf);                                        \
+  ah = ((a >> 4) - (v >> 4));                                                  \
+  if (al & 0x10) {                                                             \
+    al = ((al - 6) & 0x0F);                                                    \
+    ah--;                                                                      \
+  }                                                                            \
+  if (ah & 0x10) {                                                             \
+    ah = ((ah - 6) & 0x0F);                                                    \
+  }                                                                            \
+  cf = !(temp_int & 0x100);                                                    \
+  INTERP_LOAD_NZ_FLAGS((temp_int & 0xFF));                                     \
+  of = !!((a ^ temp_int) & (v ^ a) & 0x80);                                    \
   a = (al | (ah << 4));
 
-#define INTERP_INSTR_SHX()                                                    \
-  v = (x & ((addr_temp >> 8) + 1));
+#define INTERP_INSTR_SHX() v = (x & ((addr_temp >> 8) + 1));
 
-#define INTERP_INSTR_SHY()                                                    \
-  v = (y & ((addr_temp >> 8) + 1));
+#define INTERP_INSTR_SHY() v = (y & ((addr_temp >> 8) + 1));
 
-#define INTERP_INSTR_SLO()                                                    \
-  cf = !!(v & 0x80);                                                          \
-  v <<= 1;                                                                    \
-  a |= v;                                                                     \
+#define INTERP_INSTR_SLO()                                                     \
+  cf = !!(v & 0x80);                                                           \
+  v <<= 1;                                                                     \
+  a |= v;                                                                      \
   INTERP_LOAD_NZ_FLAGS(a);
 
-#define INTERP_INSTR_SRE()                                                    \
-  cf = (v & 0x01);                                                            \
-  v >>= 1;                                                                    \
-  a ^= v;                                                                     \
+#define INTERP_INSTR_SRE()                                                     \
+  cf = (v & 0x01);                                                             \
+  v >>= 1;                                                                     \
+  a ^= v;                                                                      \
   INTERP_LOAD_NZ_FLAGS(a);
 
-#define INTERP_INSTR_STA()                                                    \
-  v = a;
+#define INTERP_INSTR_STA() v = a;
 
-#define INTERP_INSTR_STX()                                                    \
-  v = x;
+#define INTERP_INSTR_STX() v = x;
 
-#define INTERP_INSTR_STY()                                                    \
-  v = y;
+#define INTERP_INSTR_STY() v = y;
 
-#define INTERP_INSTR_STZ()                                                    \
-  v = 0;
+#define INTERP_INSTR_STZ() v = 0;
 
-#define INTERP_INSTR_TAS()                                                    \
-  s = (a & x);                                                                \
+#define INTERP_INSTR_TAS()                                                     \
+  s = (a & x);                                                                 \
   v = (a & x & ((addr_temp >> 8) + 1));
 
-#define INTERP_INSTR_TRB()                                                    \
-  zf = !(v & a);                                                              \
+#define INTERP_INSTR_TRB()                                                     \
+  zf = !(v & a);                                                               \
   v &= ~a;
 
-#define INTERP_INSTR_TSB()                                                    \
-  zf = !(v & a);                                                              \
+#define INTERP_INSTR_TSB()                                                     \
+  zf = !(v & a);                                                               \
   v |= a;
 
-int64_t
-interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
+int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
+                                    int64_t countdown) {
   uint16_t pc;
   uint8_t a;
   uint8_t x;
@@ -1138,19 +1090,19 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
   uint16_t write_callback_from;
   int is_nmi;
 
-  struct state_6502* p_state_6502 = p_interp->driver.abi.p_state_6502;
-  struct timing_struct* p_timing = p_interp->driver.p_extra->p_timing;
-  struct memory_access* p_memory_access =
+  struct state_6502 *p_state_6502 = p_interp->driver.abi.p_state_6502;
+  struct timing_struct *p_timing = p_interp->driver.p_extra->p_timing;
+  struct memory_access *p_memory_access =
       p_interp->driver.p_extra->p_memory_access;
-  uint8_t (*memory_read_callback)(void*, uint16_t, uint16_t, int) =
+  uint8_t (*memory_read_callback)(void *, uint16_t, uint16_t, int) =
       p_memory_access->memory_read_callback;
-  int (*memory_write_callback)(void*, uint16_t, uint8_t, uint16_t, int) =
+  int (*memory_write_callback)(void *, uint16_t, uint8_t, uint16_t, int) =
       p_memory_access->memory_write_callback;
-  void* p_memory_obj = p_memory_access->p_callback_obj;
-  uint8_t* p_mem_read = p_interp->p_mem_read;
-  uint8_t* p_mem_write = p_interp->p_mem_write;
-  uint8_t* p_stack = (p_mem_write + k_6502_stack_addr);
-  volatile int* p_debug_interrupt = p_interp->p_debug_interrupt;
+  void *p_memory_obj = p_memory_access->p_callback_obj;
+  uint8_t *p_mem_read = p_interp->p_mem_read;
+  uint8_t *p_mem_write = p_interp->p_mem_write;
+  uint8_t *p_stack = (p_mem_write + k_6502_stack_addr);
+  volatile int *p_debug_interrupt = p_interp->p_debug_interrupt;
   int64_t cycles_this_instruction = 0;
   uint8_t opcode = 0;
   int special_checks = k_interp_special_entry;
@@ -1189,10 +1141,18 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
    */
   goto do_special_checks;
 
+  static int s_log_counter = 0;
+
   while (1) {
+    if (s_log_counter-- <= 0) {
+      s_log_counter = 10000;
+      printf("interp loop: pc=%04x opcode=%02x countdown=%" PRId64 "\n", pc,
+             opcode, countdown);
+    }
     switch (opcode) {
     case 0x00: /* BRK */
-      /* EMU NOTE: if both an NMI and normal IRQ are asserted at the same time,        * only the NMI should fire. This is confirmed via visual 6502; see:
+      /* EMU NOTE: if both an NMI and normal IRQ are asserted at the same time,
+       * * only the NMI should fire. This is confirmed via visual 6502; see:
        * http://forum.6502.org/viewtopic.php?t=1797
        * Note that jsbeeb, b-em and beebem all appear to get this wrong, they
        * will run the 7 cycle interrupt sequence twice in a row, which would
@@ -1231,7 +1191,7 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
       p_stack[s--] = (pc >> 8);
       p_stack[s--] = (pc & 0xFF);
       p_stack[s--] = v;
-      pc = (p_mem_read[addr] | (p_mem_read[(uint16_t) (addr + 1)] << 8));
+      pc = (p_mem_read[addr] | (p_mem_read[(uint16_t)(addr + 1)] << 8));
       intf = 1;
       do_irq = 0;
       cycles_this_instruction = 4;
@@ -1707,7 +1667,7 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
       }
       break;
     case 0x4C: /* JMP abs */
-      pc = *(uint16_t*) &p_mem_read[pc + 1];
+      pc = *(uint16_t *)&p_mem_read[pc + 1];
       cycles_this_instruction = 3;
       break;
     case 0x4D: /* EOR abs */
@@ -1798,7 +1758,8 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
     case 0x5C: /* NOP abx */ /* Undocumented. */ /* NOP abs (8) */
       if (is_65c12) {
         /* Apparently, cycle stretching isn't possible in any of these 8 ticks.
-         * See: https://laughtonelectronics.com/Arcana/KimKlone/Kimklone_opcode_mapping.html
+         * See:
+         * https://laughtonelectronics.com/Arcana/KimKlone/Kimklone_opcode_mapping.html
          */
         pc += 3;
         cycles_this_instruction = 8;
@@ -1924,9 +1885,9 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
       }
       break;
     case 0x6C: /* JMP ind */
-      addr = *(uint16_t*) &p_mem_read[pc + 1];
+      addr = *(uint16_t *)&p_mem_read[pc + 1];
       if (is_65c12) {
-        pc = *(uint16_t*) &p_mem_read[addr];
+        pc = *(uint16_t *)&p_mem_read[addr];
         cycles_this_instruction = 6;
       } else {
         addr_temp = ((addr + 1) & 0xFF);
@@ -2061,9 +2022,9 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
       break;
     case 0x7C: /* NOP abx */ /* Undocumented. */ /* JMP iax */
       if (is_65c12) {
-        addr = *(uint16_t*) &p_mem_read[pc + 1];
+        addr = *(uint16_t *)&p_mem_read[pc + 1];
         addr += x;
-        pc = *(uint16_t*) &p_mem_read[addr];
+        pc = *(uint16_t *)&p_mem_read[addr];
         cycles_this_instruction = 6;
       } else {
         INTERP_MODE_ABr_READ(INTERP_INSTR_NOP(), x);
@@ -2170,7 +2131,8 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
         /* EMU NOTE: Using 0xEE for the magic constant as per jsbeeb and b-em,
          * but on a Model B issue 3, I'm seeing the instability; magic constant
          * is usually 0xE8 but sometimes 0x68.
-         * See: http://visual6502.org/wiki/index.php?title=6502_Opcode_8B_%28XAA,_ANE%29
+         * See:
+         * http://visual6502.org/wiki/index.php?title=6502_Opcode_8B_%28XAA,_ANE%29
          */
         a = ((a | 0xEE) & x & v);
         INTERP_LOAD_NZ_FLAGS(a);
@@ -2844,7 +2806,7 @@ interp_enter_with_countdown(struct interp_struct* p_interp, int64_t countdown) {
 
     countdown -= cycles_this_instruction;
 
-do_special_checks:
+  do_special_checks:
     /* The invariant here, across all modes, is that countdown expiries fire as
      * soon as they can. If a countdown fires at the end of an instuction, it
      * fires before the next instruction executes.
@@ -2940,7 +2902,7 @@ do_special_checks:
       INTERP_TIMING_ADVANCE(0);
     }
 
-check_irq:
+  check_irq:
     if (!do_irq) {
       /* An IRQ may have been raised or unblocked after the poll point
        * (including at the instruction boundary). If an IRQ is asserted,
@@ -2962,7 +2924,7 @@ check_irq:
         break;
       }
       if (cpu_driver_flags & (k_cpu_flag_soft_reset | k_cpu_flag_hard_reset)) {
-        void (*do_reset_callback)(void* p, uint32_t flags) =
+        void (*do_reset_callback)(void *p, uint32_t flags) =
             p_interp->driver.do_reset_callback;
         if (do_reset_callback != NULL) {
           do_reset_callback(p_interp->driver.p_do_reset_callback_object,
@@ -2996,12 +2958,8 @@ check_irq:
         !(special_checks & k_interp_special_entry)) {
       int irq_pending = !!(special_checks & k_interp_special_poll_irq);
       /* This passes the just executed opcode and addr, but the next pc. */
-      if (p_interp->p_instruction_callback(p_interp->p_callback_context,
-                                           pc,
-                                           opcode,
-                                           addr,
-                                           do_irq,
-                                           irq_pending)) {
+      if (p_interp->p_instruction_callback(p_interp->p_callback_context, pc,
+                                           opcode, addr, do_irq, irq_pending)) {
         /* The instruction callback can elect to exit the interpreter. */
         if (!*p_debug_interrupt) {
           break;
@@ -3023,19 +2981,8 @@ check_irq:
     /* The debug callout fires before the next instruction executes. */
     if (p_interp->debug_subsystem_active || *p_debug_interrupt) {
       INTERP_TIMING_ADVANCE(0);
-      interp_call_debugger(p_interp,
-                           &a,
-                           &x,
-                           &y,
-                           &s,
-                           &pc,
-                           &zf,
-                           &nf,
-                           &cf,
-                           &of,
-                           &df,
-                           &intf,
-                           do_irq);
+      interp_call_debugger(p_interp, &a, &x, &y, &s, &pc, &zf, &nf, &cf, &of,
+                           &df, &intf, do_irq);
       /* A debug command might have changed state that affected countdown. */
       countdown = timing_get_countdown(p_timing);
     }
@@ -3047,25 +2994,20 @@ check_irq:
   return countdown;
 }
 
-int
-interp_has_memory_written_callback(struct interp_struct* p_interp) {
+int interp_has_memory_written_callback(struct interp_struct *p_interp) {
   return (p_interp->p_memory_written_callback != NULL);
 }
 
-void
-interp_set_instruction_callback(struct interp_struct* p_interp,
-                                int (*instruction_callback)(void* p,
-                                                            uint16_t next_pc,
-                                                            uint8_t done_opcode,
-                                                            uint16_t done_addr,
-                                                            int next_is_irq,
-                                                            int irq_pending),
-                                void* p_callback_context) {
+void interp_set_instruction_callback(
+    struct interp_struct *p_interp,
+    int (*instruction_callback)(void *p, uint16_t next_pc, uint8_t done_opcode,
+                                uint16_t done_addr, int next_is_irq,
+                                int irq_pending),
+    void *p_callback_context) {
   p_interp->p_instruction_callback = instruction_callback;
   p_interp->p_callback_context = p_callback_context;
 }
 
-void
-interp_testing_unexit(struct interp_struct* p_interp) {
+void interp_testing_unexit(struct interp_struct *p_interp) {
   p_interp->driver.flags &= ~k_cpu_flag_exited;
 }

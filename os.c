@@ -43,6 +43,20 @@
 #include "os_fault_platform_null.c"
 #endif
 
+#elif defined(__EMSCRIPTEN__)
+
+#include "os_alloc_posix.c"
+#include "os_channel_web.c"
+/* #include "os_fault_posix.c" */ /* Skip for now, might need ucontext */
+#include "os_fault_platform_web.c"
+#include "os_lock_posix.c"
+#include "os_poller_web.c"
+#include "os_sound_web.c"
+#include "os_terminal_posix.c"
+#include "os_thread_posix.c"
+#include "os_time_web.c"
+#include "os_window_web.c"
+
 #elif defined(WIN32)
 
 #include "os_alloc_windows.c"

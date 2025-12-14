@@ -16,9 +16,8 @@ struct os_poller_struct {
   uint32_t num_used_handles;
 };
 
-struct os_poller_struct*
-os_poller_create() {
-  struct os_poller_struct* p_poller =
+struct os_poller_struct *os_poller_create() {
+  struct os_poller_struct *p_poller =
       util_mallocz(sizeof(struct os_poller_struct));
 
   p_poller->num_used_handles = 0;
@@ -26,13 +25,11 @@ os_poller_create() {
   return p_poller;
 }
 
-void
-os_poller_destroy(struct os_poller_struct* p_poller) {
+void os_poller_destroy(struct os_poller_struct *p_poller) {
   util_free(p_poller);
 }
 
-void
-os_poller_add_handle(struct os_poller_struct* p_poller, intptr_t handle) {
+void os_poller_add_handle(struct os_poller_struct *p_poller, intptr_t handle) {
   uint32_t num_used_handles = p_poller->num_used_handles;
 
   if (num_used_handles == k_os_poller_max_handles) {
@@ -46,17 +43,40 @@ os_poller_add_handle(struct os_poller_struct* p_poller, intptr_t handle) {
   p_poller->num_used_handles++;
 }
 
-void
-os_poller_poll(struct os_poller_struct* p_poller) {
+#ifdef __EMSCRIPTEN__
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
+
+void os_poller_poll(struct os_poller_struct *p_poller) {
   uint32_t i;
   int ret;
-
   uint32_t num_used_handles = p_poller->num_used_handles;
 
   for (i = 0; i < num_used_handles; ++i) {
     p_poller->poll_fds[i].revents = 0;
   }
 
+#ifdef __EMSCRIPTEN__
+  /* Use ioctl FIONREAD to avoid LinkError with poll/select */
+  for (i = 0; i < num_used_handles; ++i) {
+    int fd = (int)p_poller->poll_fds[i].fd;
+    int bytes_available = 0;
+    /* Check if bytes are available in the pipe */
+    int res = ioctl(fd, FIONREAD, &bytes_available);
+    if (res == 0) {
+      if (bytes_available > 0) {
+        // printf("Poller: fd %d has %d bytes\n", fd, bytes_available);
+        p_poller->poll_fds[i].revents = POLLIN;
+      }
+    } else {
+      printf("Poller: ioctl failed on fd %d, res %d, errno %d\n", fd, res,
+             errno);
+    }
+  }
+  /* Never block in the extensive main loop */
+  return;
+#else
   while (1) {
     ret = poll(&p_poller->poll_fds[0], num_used_handles, -1);
     if (ret > 0) {
@@ -70,10 +90,15 @@ os_poller_poll(struct os_poller_struct* p_poller) {
       assert(0);
     }
   }
+#endif
+
+  if (ret < 0) {
+    util_bail("select/poll failed");
+  }
 }
 
-int
-os_poller_handle_triggered(struct os_poller_struct* p_poller, uint32_t index) {
+int os_poller_handle_triggered(struct os_poller_struct *p_poller,
+                               uint32_t index) {
   assert(index < p_poller->num_used_handles);
 
   return (p_poller->poll_fds[index].revents & POLLIN);

@@ -38,6 +38,7 @@
 
 #include <assert.h>
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 static const size_t k_bbc_os_rom_offset = 0xC000;
@@ -47,11 +48,11 @@ static const size_t k_bbc_lynne_size = 0x5000;
 static const size_t k_bbc_hazel_size = 0x2000;
 static const size_t k_bbc_andy_size = 0x1000;
 
-static const size_t k_bbc_tick_rate = 2000000; /* 2Mhz. */
+static const size_t k_bbc_tick_rate = 2000000;       /* 2Mhz. */
 static const size_t k_bbc_default_wakeup_rate = 500; /* 2ms / 500Hz. */
 
 /* This data is from b-em, thanks b-em! */
-static const int k_FE_1mhz_array[8] = { 1, 0, 1, 1, 0, 0, 1, 0 };
+static const int k_FE_1mhz_array[8] = {1, 0, 1, 1, 0, 0, 1, 0};
 
 /* EMU: where given, any ranges are confirmed on a real model B. */
 enum {
@@ -70,7 +71,7 @@ enum {
   /* &FE20 - &FE2F. */
   k_addr_video_ula = 0xFE20,
   /* &FE30 - &FE3F on model B. */
-  k_addr_master_floppy  = 0xFE24,
+  k_addr_master_floppy = 0xFE24,
   /* &FE24 - &FE2F. */
   k_addr_rom_select = 0xFE30,
   /* &FE40 - &FE5F. */
@@ -97,41 +98,41 @@ enum {
 
 struct bbc_struct {
   /* Fields referenced by JIT encoded callbacks. */
-  struct timing_struct* p_timing;
-  struct via_struct* p_system_via;
-  struct via_struct* p_user_via;
-  void* p_via_read_ORB_func;
-  void* p_via_read_ORA_func;       /* 0x20 */
-  void* p_via_read_T1CL_func;
-  void* p_via_read_T1CH_func;
-  void* p_via_read_T2CL_func;
-  void* p_via_read_T2CH_func;      /* 0x40 */
-  void* p_via_read_ORAnh_func;
-  void* p_via_write_ORB_func;
-  void* p_via_write_ORA_func;
-  void* p_via_write_DDRA_func;     /* 0x60 */
-  void* p_via_write_T1CL_func;
-  void* p_via_write_T1CH_func;
-  void* p_via_write_T2CL_func;
-  void* p_via_write_T2CH_func;     /* 0x80 */
-  void* p_via_write_ACR_func;
-  void* p_via_write_IFR_func;
-  void* p_via_write_IER_func;
-  void* p_via_write_ORAnh_func;    /* 0xA0 */
-  struct adc_struct* p_adc;
-  void* p_adc_write_control_func;
-  struct mc6850_struct* p_serial;
-  struct intel_fdc_struct* p_intel_fdc;
-  struct video_struct* p_video;
-  void* p_video_crtc_write_address_func;
-  void* p_video_crtc_write_value_func;
-  void* p_video_ula_write_ctrl_func;
-  void* p_video_ula_write_palette_func;
-  struct bbc_struct* p_bbc;
-  void* p_bbc_write_romsel_func;
+  struct timing_struct *p_timing;
+  struct via_struct *p_system_via;
+  struct via_struct *p_user_via;
+  void *p_via_read_ORB_func;
+  void *p_via_read_ORA_func; /* 0x20 */
+  void *p_via_read_T1CL_func;
+  void *p_via_read_T1CH_func;
+  void *p_via_read_T2CL_func;
+  void *p_via_read_T2CH_func; /* 0x40 */
+  void *p_via_read_ORAnh_func;
+  void *p_via_write_ORB_func;
+  void *p_via_write_ORA_func;
+  void *p_via_write_DDRA_func; /* 0x60 */
+  void *p_via_write_T1CL_func;
+  void *p_via_write_T1CH_func;
+  void *p_via_write_T2CL_func;
+  void *p_via_write_T2CH_func; /* 0x80 */
+  void *p_via_write_ACR_func;
+  void *p_via_write_IFR_func;
+  void *p_via_write_IER_func;
+  void *p_via_write_ORAnh_func; /* 0xA0 */
+  struct adc_struct *p_adc;
+  void *p_adc_write_control_func;
+  struct mc6850_struct *p_serial;
+  struct intel_fdc_struct *p_intel_fdc;
+  struct video_struct *p_video;
+  void *p_video_crtc_write_address_func;
+  void *p_video_crtc_write_value_func;
+  void *p_video_ula_write_ctrl_func;
+  void *p_video_ula_write_palette_func;
+  struct bbc_struct *p_bbc;
+  void *p_bbc_write_romsel_func;
 
   /* Internal system mechanics. */
-  struct os_thread_struct* p_thread_cpu;
+  struct os_thread_struct *p_thread_cpu;
   int thread_allocated;
   int running;
   intptr_t handle_channel_read_bbc;
@@ -143,7 +144,7 @@ struct bbc_struct {
   uint64_t rewind_to_cycles;
   uint32_t log_count_shadow_speed;
   uint32_t log_count_misc_unimplemented;
-  struct util_file* p_printer_file;
+  struct util_file *p_printer_file;
 
   /* Machine configuration. */
   int is_master;
@@ -155,7 +156,7 @@ struct bbc_struct {
   int is_nula;
 
   /* Settings. */
-  uint8_t* p_os_rom;
+  uint8_t *p_os_rom;
   int debug_flag;
   int run_flag;
   int print_flag;
@@ -168,25 +169,25 @@ struct bbc_struct {
   int is_compat_old_1MHz_cycles;
 
   /* Machine state. */
-  struct state_6502* p_state_6502;
+  struct state_6502 *p_state_6502;
   struct memory_access memory_access;
-  struct os_alloc_mapping* p_mapping_raw;
-  struct os_alloc_mapping* p_mapping_read;
-  struct os_alloc_mapping* p_mapping_write;
-  struct os_alloc_mapping* p_mapping_write_2;
-  struct os_alloc_mapping* p_mapping_read_ind;
-  struct os_alloc_mapping* p_mapping_write_ind;
-  struct os_alloc_mapping* p_mapping_write_ind_2;
-  uint8_t* p_mem_raw;
-  uint8_t* p_mem_read;
-  uint8_t* p_mem_write;
-  uint8_t* p_mem_read_ind;
-  uint8_t* p_mem_write_ind;
-  uint8_t* p_mem_sideways;
-  uint8_t* p_mem_master;
-  uint8_t* p_mem_lynne;
-  uint8_t* p_mem_hazel;
-  uint8_t* p_mem_andy;
+  struct os_alloc_mapping *p_mapping_raw;
+  struct os_alloc_mapping *p_mapping_read;
+  struct os_alloc_mapping *p_mapping_write;
+  struct os_alloc_mapping *p_mapping_write_2;
+  struct os_alloc_mapping *p_mapping_read_ind;
+  struct os_alloc_mapping *p_mapping_write_ind;
+  struct os_alloc_mapping *p_mapping_write_ind_2;
+  uint8_t *p_mem_raw;
+  uint8_t *p_mem_read;
+  uint8_t *p_mem_write;
+  uint8_t *p_mem_read_ind;
+  uint8_t *p_mem_write_ind;
+  uint8_t *p_mem_sideways;
+  uint8_t *p_mem_master;
+  uint8_t *p_mem_lynne;
+  uint8_t *p_mem_hazel;
+  uint8_t *p_mem_andy;
   uint8_t romsel;
   uint8_t acccon;
   int is_acccon_usr_mos_different;
@@ -194,22 +195,22 @@ struct bbc_struct {
   uint16_t read_callback_from;
   uint16_t write_callback_from;
   uint32_t IC32;
-  struct keyboard_struct* p_keyboard;
-  struct joystick_struct* p_joystick;
-  struct sound_struct* p_sound;
-  struct render_struct* p_render;
-  struct teletext_struct* p_teletext;
-  struct disc_drive_struct* p_drive_0;
-  struct disc_drive_struct* p_drive_1;
-  struct wd_fdc_struct* p_wd_fdc;
-  struct serial_ula_struct* p_serial_ula;
-  struct tape_struct* p_tape;
-  struct cmos_struct* p_cmos;
-  struct cpu_driver* p_cpu_driver;
-  struct debug_struct* p_debug;
+  struct keyboard_struct *p_keyboard;
+  struct joystick_struct *p_joystick;
+  struct sound_struct *p_sound;
+  struct render_struct *p_render;
+  struct teletext_struct *p_teletext;
+  struct disc_drive_struct *p_drive_0;
+  struct disc_drive_struct *p_drive_1;
+  struct wd_fdc_struct *p_wd_fdc;
+  struct serial_ula_struct *p_serial_ula;
+  struct tape_struct *p_tape;
+  struct cmos_struct *p_cmos;
+  struct cpu_driver *p_cpu_driver;
+  struct debug_struct *p_debug;
 
   /* Timing support. */
-  struct os_time_sleeper* p_sleeper;
+  struct os_time_sleeper *p_sleeper;
   uint32_t timer_id_cycles;
   uint32_t timer_id_stop_cycles;
   int32_t timer_id_autoboot;
@@ -233,30 +234,26 @@ struct bbc_struct {
   int log_hw_reg_hits;
 };
 
-static int
-bbc_is_always_ram_address(void* p, uint16_t addr) {
-  (void) p;
+static int bbc_is_always_ram_address(void *p, uint16_t addr) {
+  (void)p;
 
   return (addr < k_bbc_ram_size);
 }
 
-static uint16_t
-bbc_read_needs_callback_from(void* p) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+static uint16_t bbc_read_needs_callback_from(void *p) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
   return p_bbc->read_callback_from;
 }
 
-static uint16_t
-bbc_write_needs_callback_from(void* p) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+static uint16_t bbc_write_needs_callback_from(void *p) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
   return p_bbc->write_callback_from;
 }
 
-static int
-bbc_read_needs_callback(void* p, uint16_t addr) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+static int bbc_read_needs_callback(void *p, uint16_t addr) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
 
-  (void) p_bbc;
+  (void)p_bbc;
   assert(!p_bbc->is_master);
 
   if ((addr >= k_bbc_registers_start) &&
@@ -267,11 +264,10 @@ bbc_read_needs_callback(void* p, uint16_t addr) {
   return 0;
 }
 
-static int
-bbc_write_needs_callback(void* p, uint16_t addr) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+static int bbc_write_needs_callback(void *p, uint16_t addr) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
 
-  (void) p_bbc;
+  (void)p_bbc;
   assert(!p_bbc->is_master);
 
   if (p_bbc->has_sideways_ram) {
@@ -286,15 +282,13 @@ bbc_write_needs_callback(void* p, uint16_t addr) {
   return 0;
 }
 
-static inline int
-bbc_is_1MHz_address(struct bbc_struct* p_bbc, uint16_t addr) {
+static inline int bbc_is_1MHz_address(struct bbc_struct *p_bbc, uint16_t addr) {
   if ((addr & 0xFF00) == k_addr_shiela) {
     if (p_bbc->is_master) {
       /* See https://stardot.org.uk/forums/viewtopic.php?f=4&t=16114#p221935,
        * thanks Tom Seddon!
        */
-      if ((addr > 0xFEA0) ||
-          ((addr >= 0xFE20) && (addr < 0xFE28)) ||
+      if ((addr > 0xFEA0) || ((addr >= 0xFE20) && (addr < 0xFE28)) ||
           ((addr >= 0xFE2C) && (addr < 0xFE40))) {
         return 0;
       }
@@ -311,11 +305,9 @@ bbc_is_1MHz_address(struct bbc_struct* p_bbc, uint16_t addr) {
   return 1;
 }
 
-static void
-bbc_do_pre_read_write_tick_handling(struct bbc_struct* p_bbc,
-                                    uint16_t addr,
-                                    uint64_t cycles,
-                                    int do_last_tick_callback) {
+static void bbc_do_pre_read_write_tick_handling(struct bbc_struct *p_bbc,
+                                                uint16_t addr, uint64_t cycles,
+                                                int do_last_tick_callback) {
   uint64_t alignment;
 
   int is_1MHz = bbc_is_1MHz_address(p_bbc, addr);
@@ -335,7 +327,7 @@ bbc_do_pre_read_write_tick_handling(struct bbc_struct* p_bbc,
         return;
       }
     }
-    (void) timing_advance_time_delta(p_bbc->p_timing, 1);
+    (void)timing_advance_time_delta(p_bbc->p_timing, 1);
     return;
   }
 
@@ -349,23 +341,24 @@ bbc_do_pre_read_write_tick_handling(struct bbc_struct* p_bbc,
   /* It is 1MHz. Last tick will be in 1 or two ticks depending on alignment. */
   alignment = (cycles & 1);
 
-  /* For most peripherals, we tick to the end of the stretched cycle and then do   * the read or write.
-   * It's worth noting that this behavior is required for CRTC. If we fail to
-   * tick to the end of the stretched cycle, the writes take effect too soon.
+  /* For most peripherals, we tick to the end of the stretched cycle and then do
+   * * the read or write. It's worth noting that this behavior is required for
+   * CRTC. If we fail to tick to the end of the stretched cycle, the writes take
+   * effect too soon.
    */
   if (do_last_tick_callback) {
-    (void) timing_advance_time_delta(p_bbc->p_timing, (alignment + 1));
+    (void)timing_advance_time_delta(p_bbc->p_timing, (alignment + 1));
     p_bbc->memory_access.memory_client_last_tick_callback(
         p_bbc->memory_access.p_last_tick_callback_obj);
-    (void) timing_advance_time_delta(p_bbc->p_timing, 1);
+    (void)timing_advance_time_delta(p_bbc->p_timing, 1);
   } else {
-    (void) timing_advance_time_delta(p_bbc->p_timing, (alignment + 2));
+    (void)timing_advance_time_delta(p_bbc->p_timing, (alignment + 2));
   }
 }
 
-static inline uint8_t
-bbc_do_master_ram_read(struct bbc_struct* p_bbc, uint16_t addr, uint16_t pc) {
-  uint8_t* p_mem_raw = p_bbc->p_mem_raw;
+static inline uint8_t bbc_do_master_ram_read(struct bbc_struct *p_bbc,
+                                             uint16_t addr, uint16_t pc) {
+  uint8_t *p_mem_raw = p_bbc->p_mem_raw;
   if (addr < k_bbc_sideways_offset) {
     assert(addr >= k_bbc_shadow_offset);
     assert(p_bbc->is_acccon_usr_mos_different);
@@ -378,12 +371,10 @@ bbc_do_master_ram_read(struct bbc_struct* p_bbc, uint16_t addr, uint16_t pc) {
   return p_mem_raw[addr];
 }
 
-static inline void
-bbc_do_master_ram_write(struct bbc_struct* p_bbc,
-                        uint16_t addr,
-                        uint8_t val,
-                        uint16_t pc) {
-  uint8_t* p_mem_raw = p_bbc->p_mem_raw;
+static inline void bbc_do_master_ram_write(struct bbc_struct *p_bbc,
+                                           uint16_t addr, uint8_t val,
+                                           uint16_t pc) {
+  uint8_t *p_mem_raw = p_bbc->p_mem_raw;
   if (addr < k_bbc_sideways_offset) {
     assert(addr >= k_bbc_shadow_offset);
     assert(p_bbc->is_acccon_usr_mos_different);
@@ -418,22 +409,16 @@ bbc_do_master_ram_write(struct bbc_struct* p_bbc,
   }
 }
 
-uint8_t
-bbc_read_callback(void* p,
-                  uint16_t addr,
-                  uint16_t pc,
-                  int do_last_tick_callback) {
+uint8_t bbc_read_callback(void *p, uint16_t addr, uint16_t pc,
+                          int do_last_tick_callback) {
   uint8_t ret;
   uint64_t cycles;
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  struct timing_struct* p_timing = p_bbc->p_timing;
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  struct timing_struct *p_timing = p_bbc->p_timing;
 
   if (p_bbc->log_hw_reg_hits) {
-    log_do_log(k_log_misc,
-               k_log_info,
-               "register read $%"PRIx16" at PC $%"PRIx16,
-               addr,
-               pc);
+    log_do_log(k_log_misc, k_log_info,
+               "register read $%" PRIx16 " at PC $%" PRIx16, addr, pc);
   }
 
   if (p_bbc->is_compat_old_1MHz_cycles) {
@@ -442,9 +427,7 @@ bbc_read_callback(void* p,
     cycles = timing_get_total_timer_ticks(p_timing);
   }
 
-  bbc_do_pre_read_write_tick_handling(p_bbc,
-                                      addr,
-                                      cycles,
+  bbc_do_pre_read_write_tick_handling(p_bbc, addr, cycles,
                                       do_last_tick_callback);
 
   if (p_bbc->is_master && (addr < k_addr_fred)) {
@@ -456,12 +439,10 @@ bbc_read_callback(void* p,
 
   switch (addr & ~3) {
   case (k_addr_crtc + 0):
-  case (k_addr_crtc + 4):
-    {
-      struct video_struct* p_video = bbc_get_video(p_bbc);
-      ret = video_crtc_read(p_video, (addr & 0x1));
-    }
-    break;
+  case (k_addr_crtc + 4): {
+    struct video_struct *p_video = bbc_get_video(p_bbc);
+    ret = video_crtc_read(p_video, (addr & 0x1));
+  } break;
   case (k_addr_acia + 0):
   case (k_addr_acia + 4):
     ret = mc6850_read(p_bbc->p_serial, (addr & 1));
@@ -477,26 +458,22 @@ bbc_read_callback(void* p,
     } else {
       /* EMU: returns 0 on an issue 3. */
       ret = 0;
-      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                           k_log_misc,
-                           k_log_unimplemented,
-                           "read of $FE18 region");
+      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                           k_log_unimplemented, "read of $FE18 region");
     }
     break;
   case 0xFE1C:
     /* EMU: a hole here. Returns 0 on an issue 3. */
     ret = 0;
-    log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                         k_log_misc,
-                         k_log_unimplemented,
-                         "read of $FE1C region");
+    log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                         k_log_unimplemented, "read of $FE1C region");
     break;
   case (k_addr_video_ula + 0):
     /* EMU NOTE: ULA is write-only, and reads don't seem to be wired up.
      * See: https://stardot.org.uk/forums/viewtopic.php?f=4&t=17509
      * Break out to default 0xFE return.
      */
-    (void) timing_advance_time_delta(p_timing, 1);
+    (void)timing_advance_time_delta(p_timing, 1);
     break;
   case (k_addr_master_floppy + 0): /* k_addr_video_ula + 4 */
   case (k_addr_master_floppy + 4):
@@ -510,12 +487,12 @@ bbc_read_callback(void* p,
       }
       ret = wd_fdc_read(p_bbc->p_wd_fdc, ((addr - 0x4) & 0x7));
     } else {
-      (void) timing_advance_time_delta(p_timing, 1);
+      (void)timing_advance_time_delta(p_timing, 1);
     }
     break;
   case (k_addr_video_ula + 12):
     if (!p_bbc->is_master) {
-      (void) timing_advance_time_delta(p_timing, 1);
+      (void)timing_advance_time_delta(p_timing, 1);
     }
     break;
   case (k_addr_rom_select + 0):
@@ -540,13 +517,13 @@ bbc_read_callback(void* p,
   case (k_addr_sysvia + 20):
   case (k_addr_sysvia + 24):
   case (k_addr_sysvia + 28):
-    (void) timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
+    (void)timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
     if (do_last_tick_callback) {
       p_bbc->memory_access.memory_client_last_tick_callback(
           p_bbc->memory_access.p_last_tick_callback_obj);
     }
     ret = via_read(p_bbc->p_system_via, (addr & 0xf));
-    (void) timing_advance_time_delta(p_timing, 1);
+    (void)timing_advance_time_delta(p_timing, 1);
     break;
   case (k_addr_uservia + 0):
   case (k_addr_uservia + 4):
@@ -556,13 +533,13 @@ bbc_read_callback(void* p,
   case (k_addr_uservia + 20):
   case (k_addr_uservia + 24):
   case (k_addr_uservia + 28):
-    (void) timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
+    (void)timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
     if (do_last_tick_callback) {
       p_bbc->memory_access.memory_client_last_tick_callback(
           p_bbc->memory_access.p_last_tick_callback_obj);
     }
     ret = via_read(p_bbc->p_user_via, (addr & 0xf));
-    (void) timing_advance_time_delta(p_timing, 1);
+    (void)timing_advance_time_delta(p_timing, 1);
     break;
   case (k_addr_floppy + 0):
   case (k_addr_floppy + 4):
@@ -600,10 +577,8 @@ bbc_read_callback(void* p,
     if (!p_bbc->is_master) {
       ret = adc_read(p_bbc->p_adc, (addr & 3));
     } else {
-      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                           k_log_misc,
-                           k_log_unimplemented,
-                           "read of $FEC0-$FEDF region");
+      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                           k_log_unimplemented, "read of $FEC0-$FEDF region");
     }
     break;
   case (k_addr_tube + 0):
@@ -638,7 +613,7 @@ bbc_read_callback(void* p,
        * should only be able to hit with the uncarried address read for
        * something like a page-crossing LDA $BFFF,X
        */
-      uint8_t* p_mem_read = bbc_get_mem_read(p_bbc);
+      uint8_t *p_mem_read = bbc_get_mem_read(p_bbc);
       ret = p_mem_read[addr];
     } else if (addr >= k_addr_shiela) {
       /* We should have every address covered above. */
@@ -656,18 +631,12 @@ bbc_read_callback(void* p,
   return ret;
 }
 
-uint8_t
-bbc_get_romsel(struct bbc_struct* p_bbc) {
-  return p_bbc->romsel;
-}
+uint8_t bbc_get_romsel(struct bbc_struct *p_bbc) { return p_bbc->romsel; }
 
-uint8_t
-bbc_get_acccon(struct bbc_struct* p_bbc) {
-  return p_bbc->acccon;
-}
+uint8_t bbc_get_acccon(struct bbc_struct *p_bbc) { return p_bbc->acccon; }
 
-static uint8_t
-bbc_get_effective_bank(struct bbc_struct* p_bbc, uint8_t romsel) {
+static uint8_t bbc_get_effective_bank(struct bbc_struct *p_bbc,
+                                      uint8_t romsel) {
   romsel &= 0xF;
 
   if (!p_bbc->is_extended_rom_addressing) {
@@ -685,28 +654,25 @@ bbc_get_effective_bank(struct bbc_struct* p_bbc, uint8_t romsel) {
   return romsel;
 }
 
-static void
-bbc_page_rom(struct bbc_struct* p_bbc,
-             uint8_t effective_curr_bank,
-             uint8_t effective_new_bank,
-             uint8_t* p_sideways_old,
-             uint8_t* p_sideways_new) {
+static void bbc_page_rom(struct bbc_struct *p_bbc, uint8_t effective_curr_bank,
+                         uint8_t effective_new_bank, uint8_t *p_sideways_old,
+                         uint8_t *p_sideways_new) {
   size_t map_size;
   size_t half_map_size;
   size_t map_offset;
 
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
   int curr_is_ram = p_bbc->is_sideways_ram_bank[effective_curr_bank];
   int new_is_ram = p_bbc->is_sideways_ram_bank[effective_new_bank];
-  uint8_t* p_mem_sideways = (p_bbc->p_mem_raw + k_bbc_sideways_offset);
+  uint8_t *p_mem_sideways = (p_bbc->p_mem_raw + k_bbc_sideways_offset);
   intptr_t mem_handle = p_bbc->mem_handle;
 
   /* If current bank is RAM, save it. */
   if (curr_is_ram) {
-    (void) memcpy(p_sideways_old, p_mem_sideways, k_bbc_rom_size);
+    (void)memcpy(p_sideways_old, p_mem_sideways, k_bbc_rom_size);
   }
 
-  (void) memcpy(p_mem_sideways, p_sideways_new, k_bbc_rom_size);
+  (void)memcpy(p_mem_sideways, p_sideways_new, k_bbc_rom_size);
 
   /* The BBC Master mode does not support JIT (so no invalidate required).
    * The BBC Master has all sorts of pageable regions, and the virtual memory
@@ -717,9 +683,8 @@ bbc_page_rom(struct bbc_struct* p_bbc,
     return;
   }
 
-  p_cpu_driver->p_funcs->memory_range_invalidate(p_cpu_driver,
-                                                 k_bbc_sideways_offset,
-                                                 k_bbc_rom_size);
+  p_cpu_driver->p_funcs->memory_range_invalidate(
+      p_cpu_driver, k_bbc_sideways_offset, k_bbc_rom_size);
 
   if (curr_is_ram == new_is_ram) {
     return;
@@ -736,15 +701,13 @@ bbc_page_rom(struct bbc_struct* p_bbc,
 
   if (new_is_ram) {
     p_bbc->p_mapping_write_2 = os_alloc_get_mapping_from_handle(
-        mem_handle,
-        (void*) (size_t) (K_BBC_MEM_WRITE_FULL_ADDR + map_offset),
-        half_map_size,
-        half_map_size);
+        mem_handle, (void *)(size_t)(K_BBC_MEM_WRITE_FULL_ADDR + map_offset),
+        half_map_size, half_map_size);
     os_alloc_make_mapping_none((p_bbc->p_mem_write + k_bbc_os_rom_offset),
                                k_bbc_rom_size);
   } else {
     p_bbc->p_mapping_write_2 = os_alloc_get_mapping(
-        (void*) (size_t) (K_BBC_MEM_WRITE_FULL_ADDR + map_offset),
+        (void *)(size_t)(K_BBC_MEM_WRITE_FULL_ADDR + map_offset),
         half_map_size);
   }
   os_alloc_make_mapping_none((p_bbc->p_mem_write + k_6502_addr_space_size),
@@ -758,28 +721,23 @@ bbc_page_rom(struct bbc_struct* p_bbc,
 
   if (new_is_ram) {
     p_bbc->p_mapping_write_ind_2 = os_alloc_get_mapping_from_handle(
-        mem_handle,
-        (void*) (size_t) (K_BBC_MEM_WRITE_IND_ADDR + map_offset),
-        half_map_size,
-        half_map_size);
+        mem_handle, (void *)(size_t)(K_BBC_MEM_WRITE_IND_ADDR + map_offset),
+        half_map_size, half_map_size);
     os_alloc_make_mapping_none((p_bbc->p_mem_write_ind + k_bbc_os_rom_offset),
                                k_bbc_rom_size);
   } else {
     p_bbc->p_mapping_write_ind_2 = os_alloc_get_mapping(
-        (void*) (size_t) (K_BBC_MEM_WRITE_IND_ADDR + map_offset),
-        half_map_size);
+        (void *)(size_t)(K_BBC_MEM_WRITE_IND_ADDR + map_offset), half_map_size);
     os_alloc_make_mapping_none(
         (p_bbc->p_mem_write_ind + K_BBC_MEM_INACCESSIBLE_OFFSET),
         K_BBC_MEM_INACCESSIBLE_LEN);
   }
 
-  os_alloc_make_mapping_none(
-      (p_bbc->p_mem_write_ind + k_6502_addr_space_size),
-      map_offset);
+  os_alloc_make_mapping_none((p_bbc->p_mem_write_ind + k_6502_addr_space_size),
+                             map_offset);
 }
 
-void
-bbc_sideways_select(struct bbc_struct* p_bbc, uint8_t val) {
+void bbc_sideways_select(struct bbc_struct *p_bbc, uint8_t val) {
   /* The broad approach here is: slower sideways bank switching in order to
    * enable faster memory accesses at runtime.
    * Other emulators (jsbeeb, b-em) appear to make a different tradeoff: faster
@@ -792,9 +750,9 @@ bbc_sideways_select(struct bbc_struct* p_bbc, uint8_t val) {
   uint8_t effective_new_bank;
   int is_sideways_slot_changing;
 
-  uint8_t* p_mem_sideways = (p_bbc->p_mem_raw + k_bbc_sideways_offset);
-  uint8_t* p_sideways_old = p_bbc->p_mem_sideways;
-  uint8_t* p_sideways_new = p_bbc->p_mem_sideways;
+  uint8_t *p_mem_sideways = (p_bbc->p_mem_raw + k_bbc_sideways_offset);
+  uint8_t *p_sideways_old = p_bbc->p_mem_sideways;
+  uint8_t *p_sideways_new = p_bbc->p_mem_sideways;
   uint8_t curr_romsel = p_bbc->romsel;
   int is_curr_andy = 0;
   int is_new_andy = 0;
@@ -822,18 +780,15 @@ bbc_sideways_select(struct bbc_struct* p_bbc, uint8_t val) {
     if (is_curr_andy) {
       if (!is_new_andy || is_sideways_slot_changing) {
         /* Save ANDY back to its store. */
-        (void) memcpy(p_bbc->p_mem_andy, p_mem_sideways, k_bbc_andy_size);
+        (void)memcpy(p_bbc->p_mem_andy, p_mem_sideways, k_bbc_andy_size);
         /* Restore what is underneath ANDY. */
-        (void) memcpy(p_mem_sideways, p_sideways_old, k_bbc_andy_size);
+        (void)memcpy(p_mem_sideways, p_sideways_old, k_bbc_andy_size);
       }
     }
   }
 
   if (is_sideways_slot_changing) {
-    bbc_page_rom(p_bbc,
-                 effective_curr_bank,
-                 effective_new_bank,
-                 p_sideways_old,
+    bbc_page_rom(p_bbc, effective_curr_bank, effective_new_bank, p_sideways_old,
                  p_sideways_new);
   }
 
@@ -843,22 +798,21 @@ bbc_sideways_select(struct bbc_struct* p_bbc, uint8_t val) {
     if (is_new_andy) {
       if (!is_curr_andy || is_sideways_slot_changing) {
         /* Save data underneath ANDY in case it is RAM. */
-        (void) memcpy(p_sideways_new, p_mem_sideways, k_bbc_andy_size);
+        (void)memcpy(p_sideways_new, p_mem_sideways, k_bbc_andy_size);
         /* Copy in ANDY memory. */
-        (void) memcpy(p_mem_sideways, p_bbc->p_mem_andy, k_bbc_andy_size);
+        (void)memcpy(p_mem_sideways, p_bbc->p_mem_andy, k_bbc_andy_size);
       }
     }
   }
 }
 
-static void
-bbc_write_romsel(struct bbc_struct* p_bbc, uint8_t addr, uint8_t val) {
-  (void) addr;
+static void bbc_write_romsel(struct bbc_struct *p_bbc, uint8_t addr,
+                             uint8_t val) {
+  (void)addr;
   bbc_sideways_select(p_bbc, val);
 }
 
-static int
-bbc_set_acccon(struct bbc_struct* p_bbc, uint8_t new_acccon) {
+static int bbc_set_acccon(struct bbc_struct *p_bbc, uint8_t new_acccon) {
   int mos_access_shadow;
   uint8_t curr_acccon = p_bbc->acccon;
   int is_curr_display_lynne = !!(curr_acccon & k_acccon_display_lynne);
@@ -892,8 +846,8 @@ bbc_set_acccon(struct bbc_struct* p_bbc, uint8_t new_acccon) {
     size_t val;
     uint32_t i;
     uint32_t count = (k_bbc_lynne_size / sizeof(val));
-    size_t* p1 = (size_t*) p_bbc->p_mem_lynne;
-    size_t* p2 = (size_t*) (p_bbc->p_mem_raw + k_bbc_shadow_offset);
+    size_t *p1 = (size_t *)p_bbc->p_mem_lynne;
+    size_t *p2 = (size_t *)(p_bbc->p_mem_raw + k_bbc_shadow_offset);
     for (i = 0; i < count; ++i) {
       val = p1[i];
       p1[i] = p2[i];
@@ -905,12 +859,12 @@ bbc_set_acccon(struct bbc_struct* p_bbc, uint8_t new_acccon) {
 
   /* HAZEL paging. */
   if (is_curr_hazel ^ is_new_hazel) {
-    uint8_t* p_raw_mem_hazel = (p_bbc->p_mem_raw + k_bbc_os_rom_offset);
+    uint8_t *p_raw_mem_hazel = (p_bbc->p_mem_raw + k_bbc_os_rom_offset);
     if (is_new_hazel) {
-      (void) memcpy(p_raw_mem_hazel, p_bbc->p_mem_hazel, k_bbc_hazel_size);
+      (void)memcpy(p_raw_mem_hazel, p_bbc->p_mem_hazel, k_bbc_hazel_size);
     } else {
-      (void) memcpy(p_bbc->p_mem_hazel, p_raw_mem_hazel, k_bbc_hazel_size);
-      (void) memcpy(p_raw_mem_hazel, p_bbc->p_os_rom, k_bbc_hazel_size);
+      (void)memcpy(p_bbc->p_mem_hazel, p_raw_mem_hazel, k_bbc_hazel_size);
+      (void)memcpy(p_raw_mem_hazel, p_bbc->p_os_rom, k_bbc_hazel_size);
     }
   }
 
@@ -929,20 +883,16 @@ bbc_set_acccon(struct bbc_struct* p_bbc, uint8_t new_acccon) {
                        (!is_new_hazel && is_new_access_lynne_from_os));
   if (mos_access_shadow != is_new_lynne) {
     if (!p_bbc->is_acccon_usr_mos_different) {
-      log_do_log_max_count(&p_bbc->log_count_shadow_speed,
-                           k_log_misc,
-                           k_log_info,
-                           "shadow region SLOW access");
+      log_do_log_max_count(&p_bbc->log_count_shadow_speed, k_log_misc,
+                           k_log_info, "shadow region SLOW access");
     }
     p_bbc->is_acccon_usr_mos_different = 1;
     p_bbc->write_callback_from = k_bbc_shadow_offset;
     p_bbc->read_callback_from = k_bbc_shadow_offset;
   } else {
     if (p_bbc->is_acccon_usr_mos_different) {
-      log_do_log_max_count(&p_bbc->log_count_shadow_speed,
-                           k_log_misc,
-                           k_log_info,
-                           "shadow region fast access");
+      log_do_log_max_count(&p_bbc->log_count_shadow_speed, k_log_misc,
+                           k_log_info, "shadow region fast access");
     }
     p_bbc->is_acccon_usr_mos_different = 0;
     p_bbc->write_callback_from = k_bbc_sideways_offset;
@@ -953,35 +903,27 @@ bbc_set_acccon(struct bbc_struct* p_bbc, uint8_t new_acccon) {
   return 1;
 }
 
-static void
-bbc_test_nmi_timer_callback(void* p) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+static void bbc_test_nmi_timer_callback(void *p) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
 
-  (void) timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_test_nmi);
+  (void)timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_test_nmi);
 
   if (p_bbc->p_intel_fdc != NULL) {
     intel_fdc_testing_fire_nmi(p_bbc->p_intel_fdc);
   }
 }
 
-int
-bbc_write_callback(void* p,
-                   uint16_t addr,
-                   uint8_t val,
-                   uint16_t pc,
-                   int do_last_tick_callback) {
+int bbc_write_callback(void *p, uint16_t addr, uint8_t val, uint16_t pc,
+                       int do_last_tick_callback) {
   uint64_t cycles;
   int ret = 0;
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  struct timing_struct* p_timing = p_bbc->p_timing;
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  struct timing_struct *p_timing = p_bbc->p_timing;
 
   if (p_bbc->log_hw_reg_hits) {
-    log_do_log(k_log_misc,
-               k_log_info,
-               "register write $%"PRIx16" val $%"PRIx8" at PC $%"PRIx16,
-               addr,
-               val,
-               pc);
+    log_do_log(k_log_misc, k_log_info,
+               "register write $%" PRIx16 " val $%" PRIx8 " at PC $%" PRIx16,
+               addr, val, pc);
   }
 
   if (p_bbc->is_compat_old_1MHz_cycles) {
@@ -990,9 +932,7 @@ bbc_write_callback(void* p,
     cycles = timing_get_total_timer_ticks(p_timing);
   }
 
-  bbc_do_pre_read_write_tick_handling(p_bbc,
-                                      addr,
-                                      cycles,
+  bbc_do_pre_read_write_tick_handling(p_bbc, addr, cycles,
                                       do_last_tick_callback);
 
   if (p_bbc->is_master && (addr < k_addr_fred)) {
@@ -1004,12 +944,10 @@ bbc_write_callback(void* p,
 
   switch (addr & ~3) {
   case (k_addr_crtc + 0):
-  case (k_addr_crtc + 4):
-    {
-      struct video_struct* p_video = bbc_get_video(p_bbc);
-      video_crtc_write(p_video, (addr & 0x1), val);
-    }
-    break;
+  case (k_addr_crtc + 4): {
+    struct video_struct *p_video = bbc_get_video(p_bbc);
+    video_crtc_write(p_video, (addr & 0x1), val);
+  } break;
   case (k_addr_acia + 0):
   case (k_addr_acia + 4):
     mc6850_write(p_bbc->p_serial, (addr & 0x1), val);
@@ -1022,40 +960,34 @@ bbc_write_callback(void* p,
     if (p_bbc->is_master) {
       adc_write(p_bbc->p_adc, (addr & 3), val);
     } else {
-      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                           k_log_misc,
-                           k_log_unimplemented,
-                           "write of $FE18 region");
+      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                           k_log_unimplemented, "write of $FE18 region");
     }
     break;
   case (k_addr_master_adc + 4):
-    log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                         k_log_misc,
-                         k_log_unimplemented,
-                         "write of $FE1C region");
+    log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                         k_log_unimplemented, "write of $FE1C region");
     break;
-  case (k_addr_video_ula + 0):
-    {
-      struct video_struct* p_video = bbc_get_video(p_bbc);
-      video_ula_write(p_video, (addr & 0x3), val);
-      (void) timing_advance_time_delta(p_timing, 1);
-    }
-    break;
+  case (k_addr_video_ula + 0): {
+    struct video_struct *p_video = bbc_get_video(p_bbc);
+    video_ula_write(p_video, (addr & 0x3), val);
+    (void)timing_advance_time_delta(p_timing, 1);
+  } break;
   case (k_addr_master_floppy + 0): /* k_addr_video_ula + 4 */
   case (k_addr_master_floppy + 4):
     if (p_bbc->is_master) {
       wd_fdc_write(p_bbc->p_wd_fdc, ((addr - 0x4) & 0x7), val);
     } else {
-      struct video_struct* p_video = bbc_get_video(p_bbc);
+      struct video_struct *p_video = bbc_get_video(p_bbc);
       video_ula_write(p_video, (addr & 0x3), val);
-      (void) timing_advance_time_delta(p_timing, 1);
+      (void)timing_advance_time_delta(p_timing, 1);
     }
     break;
   case (k_addr_video_ula + 12):
     if (!p_bbc->is_master) {
-      struct video_struct* p_video = bbc_get_video(p_bbc);
+      struct video_struct *p_video = bbc_get_video(p_bbc);
       video_ula_write(p_video, (addr & 0x3), val);
-      (void) timing_advance_time_delta(p_timing, 1);
+      (void)timing_advance_time_delta(p_timing, 1);
     }
     break;
   case (k_addr_rom_select + 0):
@@ -1082,13 +1014,13 @@ bbc_write_callback(void* p,
   case (k_addr_sysvia + 20):
   case (k_addr_sysvia + 24):
   case (k_addr_sysvia + 28):
-    (void) timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
+    (void)timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
     if (do_last_tick_callback) {
       p_bbc->memory_access.memory_client_last_tick_callback(
           p_bbc->memory_access.p_last_tick_callback_obj);
     }
     via_write(p_bbc->p_system_via, (addr & 0xf), val);
-    (void) timing_advance_time_delta(p_timing, 1);
+    (void)timing_advance_time_delta(p_timing, 1);
     break;
   case (k_addr_uservia + 0):
   case (k_addr_uservia + 4):
@@ -1098,13 +1030,13 @@ bbc_write_callback(void* p,
   case (k_addr_uservia + 20):
   case (k_addr_uservia + 24):
   case (k_addr_uservia + 28):
-    (void) timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
+    (void)timing_advance_time_delta(p_timing, ((cycles & 1) + 1));
     if (do_last_tick_callback) {
       p_bbc->memory_access.memory_client_last_tick_callback(
           p_bbc->memory_access.p_last_tick_callback_obj);
     }
     via_write(p_bbc->p_user_via, (addr & 0xf), val);
-    (void) timing_advance_time_delta(p_timing, 1);
+    (void)timing_advance_time_delta(p_timing, 1);
     break;
   case (k_addr_floppy + 0):
   case (k_addr_floppy + 4):
@@ -1130,10 +1062,8 @@ bbc_write_callback(void* p,
   case (k_addr_econet + 20):
   case (k_addr_econet + 24):
   case (k_addr_econet + 28):
-    log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                         k_log_misc,
-                         k_log_unimplemented,
-                         "write of ECONET region");
+    log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                         k_log_unimplemented, "write of ECONET region");
     break;
   case (k_addr_adc + 0):
   case (k_addr_adc + 4):
@@ -1146,10 +1076,8 @@ bbc_write_callback(void* p,
     if (!p_bbc->is_master) {
       adc_write(p_bbc->p_adc, (addr & 3), val);
     } else {
-      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                           k_log_misc,
-                           k_log_unimplemented,
-                           "write of $FEC0-$FEDF region");
+      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                           k_log_unimplemented, "write of $FEC0-$FEDF region");
     }
     break;
   case (k_addr_tube + 0):
@@ -1165,7 +1093,7 @@ bbc_write_callback(void* p,
       case k_addr_tube:
         /* &FEE0: caush crash. */
         log_do_log(k_log_misc, k_log_error, "CRASHING on crash register");
-        *((volatile uint8_t*) 0xdead) = '\x41';
+        *((volatile uint8_t *)0xdead) = '\x41';
         break;
       case (k_addr_tube + 1):
         /* &FEE1: reset cycles count. */
@@ -1174,11 +1102,10 @@ bbc_write_callback(void* p,
       case (k_addr_tube + 2):
         /* &FEE2: exit. */
         if (val != 0xA5) {
-          *((volatile uint8_t*) 0xdead) = '\x41';
+          *((volatile uint8_t *)0xdead) = '\x41';
         }
         p_bbc->p_cpu_driver->p_funcs->apply_flags(p_bbc->p_cpu_driver,
-                                                  k_cpu_flag_exited,
-                                                  0);
+                                                  k_cpu_flag_exited, 0);
         p_bbc->p_cpu_driver->p_funcs->set_exit_value(p_bbc->p_cpu_driver,
                                                      0x434241);
         break;
@@ -1191,25 +1118,20 @@ bbc_write_callback(void* p,
         /* &FEE4: raise 8271 NMI after a certain cycle count. */
         if (p_bbc->timer_id_test_nmi == -1) {
           p_bbc->timer_id_test_nmi =
-              timing_register_timer(p_bbc->p_timing,
-                                    "bbc_test_nmi",
-                                    bbc_test_nmi_timer_callback,
-                                    p_bbc);
+              timing_register_timer(p_bbc->p_timing, "bbc_test_nmi",
+                                    bbc_test_nmi_timer_callback, p_bbc);
         }
         if (!timing_timer_is_running(p_timing, p_bbc->timer_id_test_nmi)) {
-          (void) timing_start_timer_with_value(p_timing,
-                                               p_bbc->timer_id_test_nmi,
-                                               val);
+          (void)timing_start_timer_with_value(p_timing,
+                                              p_bbc->timer_id_test_nmi, val);
         }
         break;
       default:
         break;
       }
     } else {
-      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented,
-                           k_log_misc,
-                           k_log_unimplemented,
-                           "write of TUBE region");
+      log_do_log_max_count(&p_bbc->log_count_misc_unimplemented, k_log_misc,
+                           k_log_unimplemented, "write of TUBE region");
     }
     break;
   default:
@@ -1232,14 +1154,11 @@ bbc_write_callback(void* p,
 }
 
 static void
-bbc_jit_encoding_handle_timing(struct bbc_struct* p_bbc,
-                               struct asm_uop** p_p_uop,
-                               int* p_ends_block,
-                               uint32_t* p_extra_cycles,
-                               uint16_t addr_6502,
-                               int do_accurate_timings,
-                               int syncs_time) {
-  struct asm_uop* p_uop = *p_p_uop;
+bbc_jit_encoding_handle_timing(struct bbc_struct *p_bbc,
+                               struct asm_uop **p_p_uop, int *p_ends_block,
+                               uint32_t *p_extra_cycles, uint16_t addr_6502,
+                               int do_accurate_timings, int syncs_time) {
+  struct asm_uop *p_uop = *p_p_uop;
   int is_1MHz = bbc_is_1MHz_address(p_bbc, addr_6502);
 
   *p_ends_block = syncs_time;
@@ -1276,25 +1195,22 @@ bbc_jit_encoding_handle_timing(struct bbc_struct* p_bbc,
   *p_p_uop = p_uop;
 }
 
-static uint32_t
-bbc_get_read_jit_encoding(void* p,
-                          struct asm_uop* p_uops,
-                          int* p_ends_block,
-                          uint32_t* p_extra_cycles,
-                          uint32_t num_uops,
-                          uint16_t addr_6502,
-                          int do_accurate_timings) {
-  struct bbc_struct* p_bbc;
-  struct asm_uop* p_uop = p_uops;
+static uint32_t bbc_get_read_jit_encoding(void *p, struct asm_uop *p_uops,
+                                          int *p_ends_block,
+                                          uint32_t *p_extra_cycles,
+                                          uint32_t num_uops, uint16_t addr_6502,
+                                          int do_accurate_timings) {
+  struct bbc_struct *p_bbc;
+  struct asm_uop *p_uop = p_uops;
   int is_call = 0;
   uint32_t func_offset = 0;
   uint32_t param_offset = 0;
   uint32_t field_offset = 0;
   int syncs_time = 0;
 
-  (void) num_uops;
+  (void)num_uops;
 
-  p_bbc = (struct bbc_struct*) p;
+  p_bbc = (struct bbc_struct *)p;
 
   switch (addr_6502) {
   case 0xFE08:
@@ -1421,13 +1337,8 @@ bbc_get_read_jit_encoding(void* p,
     p_uop++;
   }
 
-  bbc_jit_encoding_handle_timing(p_bbc,
-                                 &p_uop,
-                                 p_ends_block,
-                                 p_extra_cycles,
-                                 addr_6502,
-                                 do_accurate_timings,
-                                 syncs_time);
+  bbc_jit_encoding_handle_timing(p_bbc, &p_uop, p_ends_block, p_extra_cycles,
+                                 addr_6502, do_accurate_timings, syncs_time);
 
   if (is_call) {
     /* Set up param4. */
@@ -1437,9 +1348,7 @@ bbc_get_read_jit_encoding(void* p,
     }
 
     /* Call C function. */
-    asm_make_uop2(p_uop,
-                  k_opcode_call_scratch_param,
-                  param_offset,
+    asm_make_uop2(p_uop, k_opcode_call_scratch_param, param_offset,
                   func_offset);
     p_uop++;
 
@@ -1460,15 +1369,11 @@ bbc_get_read_jit_encoding(void* p,
 }
 
 static uint32_t
-bbc_get_write_jit_encoding(void* p,
-                           struct asm_uop* p_uops,
-                           int* p_ends_block,
-                           uint32_t* p_extra_cycles,
-                           uint32_t num_uops,
-                           uint16_t addr_6502,
-                           int do_accurate_timings) {
-  struct bbc_struct* p_bbc;
-  struct asm_uop* p_uop = p_uops;
+bbc_get_write_jit_encoding(void *p, struct asm_uop *p_uops, int *p_ends_block,
+                           uint32_t *p_extra_cycles, uint32_t num_uops,
+                           uint16_t addr_6502, int do_accurate_timings) {
+  struct bbc_struct *p_bbc;
+  struct asm_uop *p_uop = p_uops;
   uint32_t func_offset = 0;
   uint32_t param_offset = 0;
   uint32_t field_offset = 0;
@@ -1477,9 +1382,9 @@ bbc_get_write_jit_encoding(void* p,
   int returns_time = 0;
   int needs_irq_check = 0;
 
-  (void) num_uops;
+  (void)num_uops;
 
-  p_bbc = (struct bbc_struct*) p;
+  p_bbc = (struct bbc_struct *)p;
 
   switch (addr_6502) {
   case 0xFE00:
@@ -1661,13 +1566,8 @@ bbc_get_write_jit_encoding(void* p,
     p_uop++;
   }
 
-  bbc_jit_encoding_handle_timing(p_bbc,
-                                 &p_uop,
-                                 p_ends_block,
-                                 p_extra_cycles,
-                                 addr_6502,
-                                 do_accurate_timings,
-                                 syncs_time);
+  bbc_jit_encoding_handle_timing(p_bbc, &p_uop, p_ends_block, p_extra_cycles,
+                                 addr_6502, do_accurate_timings, syncs_time);
 
   if (is_call) {
     /* Set up param2. */
@@ -1683,9 +1583,7 @@ bbc_get_write_jit_encoding(void* p,
     }
 
     /* Call C function. */
-    asm_make_uop2(p_uop,
-                  k_opcode_call_scratch_param,
-                  param_offset,
+    asm_make_uop2(p_uop, k_opcode_call_scratch_param, param_offset,
                   func_offset);
     p_uop++;
 
@@ -1702,45 +1600,36 @@ bbc_get_write_jit_encoding(void* p,
   return (p_uop - p_uops);
 }
 
-void
-bbc_client_send_message(struct bbc_struct* p_bbc,
-                        struct bbc_message* p_message) {
-  os_channel_write(p_bbc->handle_channel_write_client,
-                   p_message,
+void bbc_client_send_message(struct bbc_struct *p_bbc,
+                             struct bbc_message *p_message) {
+  os_channel_write(p_bbc->handle_channel_write_client, p_message,
                    sizeof(struct bbc_message));
 }
 
-static void
-bbc_cpu_send_message(struct bbc_struct* p_bbc, struct bbc_message* p_message) {
-  os_channel_write(p_bbc->handle_channel_write_bbc,
-                   p_message,
+static void bbc_cpu_send_message(struct bbc_struct *p_bbc,
+                                 struct bbc_message *p_message) {
+  os_channel_write(p_bbc->handle_channel_write_bbc, p_message,
                    sizeof(struct bbc_message));
 }
 
-void
-bbc_client_receive_message(struct bbc_struct* p_bbc,
-                           struct bbc_message* p_out_message) {
-  os_channel_read(p_bbc->handle_channel_read_client,
-                  p_out_message,
+void bbc_client_receive_message(struct bbc_struct *p_bbc,
+                                struct bbc_message *p_out_message) {
+  os_channel_read(p_bbc->handle_channel_read_client, p_out_message,
                   sizeof(struct bbc_message));
 }
 
-static void
-bbc_cpu_receive_message(struct bbc_struct* p_bbc,
-                        struct bbc_message* p_out_message) {
-  os_channel_read(p_bbc->handle_channel_read_bbc,
-                  p_out_message,
+static void bbc_cpu_receive_message(struct bbc_struct *p_bbc,
+                                    struct bbc_message *p_out_message) {
+  os_channel_read(p_bbc->handle_channel_read_bbc, p_out_message,
                   sizeof(struct bbc_message));
 }
 
-static void
-bbc_framebuffer_ready_callback(void* p,
-                               int do_full_render,
-                               int framing_changed,
-                               int do_wait_for_paint) {
+static void bbc_framebuffer_ready_callback(void *p, int do_full_render,
+                                           int framing_changed,
+                                           int do_wait_for_paint) {
   struct bbc_message message;
 
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
 
   if (!p_bbc->fast_flag) {
     do_wait_for_paint = 1;
@@ -1758,10 +1647,9 @@ bbc_framebuffer_ready_callback(void* p,
   }
 }
 
-static void
-bbc_break_reset(struct bbc_struct* p_bbc) {
+static void bbc_break_reset(struct bbc_struct *p_bbc) {
   uint64_t ticks = timing_get_total_timer_ticks(p_bbc->p_timing);
-  log_do_log(k_log_misc, k_log_info, "BREAK reset at ticks %"PRIu64, ticks);
+  log_do_log(k_log_misc, k_log_info, "BREAK reset at ticks %" PRIu64, ticks);
 
   /* The BBC break key is attached to the 6502 reset line.
    * Many other peripherals are not connected to any reset on break, but a few
@@ -1779,12 +1667,11 @@ bbc_break_reset(struct bbc_struct* p_bbc) {
   }
 }
 
-static void
-bbc_virtual_keyboard_updated_callback(void* p) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+static void bbc_virtual_keyboard_updated_callback(void *p) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
 
   /* Make sure interrupt state is synced with new keyboard state. */
-  (void) via_update_port_a(p_bbc->p_system_via);
+  (void)via_update_port_a(p_bbc->p_system_via);
 
   /* Check for BREAK key. */
   if (keyboard_consume_key_press(p_bbc->p_keyboard, k_keyboard_key_f12) ||
@@ -1792,15 +1679,14 @@ bbc_virtual_keyboard_updated_callback(void* p) {
     /* We're in the middle of some timer callback. Let the CPU driver initiate
      * the actual reset at a safe time.
      */
-    struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+    struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
     p_cpu_driver->p_funcs->apply_flags(p_cpu_driver, k_cpu_flag_soft_reset, 0);
   }
 }
 
-static void
-bbc_do_reset_callback(void* p, uint32_t flags) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+static void bbc_do_reset_callback(void *p, uint32_t flags) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
   if (flags & k_cpu_flag_soft_reset) {
     bbc_break_reset(p_bbc);
@@ -1813,16 +1699,14 @@ bbc_do_reset_callback(void* p, uint32_t flags) {
   }
 
   p_cpu_driver->p_funcs->apply_flags(
-      p_cpu_driver,
-      0,
+      p_cpu_driver, 0,
       (k_cpu_flag_soft_reset | k_cpu_flag_hard_reset | k_cpu_flag_replay));
 }
 
-static void
-bbc_set_fast_mode_callback(void* p, int is_fast) {
-  struct cpu_driver* p_cpu_driver;
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  void (*p_memory_written_callback)(void* p) = NULL;
+static void bbc_set_fast_mode_callback(void *p, int is_fast) {
+  struct cpu_driver *p_cpu_driver;
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  void (*p_memory_written_callback)(void *p) = NULL;
 
   p_bbc->fast_flag = is_fast;
 
@@ -1840,28 +1724,21 @@ bbc_set_fast_mode_callback(void* p, int is_fast) {
   if (!is_fast) {
     p_memory_written_callback = video_advance_for_memory_sync;
   }
-  p_cpu_driver->p_funcs->set_memory_written_callback(p_cpu_driver,
-                                                     p_memory_written_callback,
-                                                     p_bbc->p_video);
+  p_cpu_driver->p_funcs->set_memory_written_callback(
+      p_cpu_driver, p_memory_written_callback, p_bbc->p_video);
 }
 
-int
-bbc_get_fast_flag(struct bbc_struct* p_bbc) {
-  return p_bbc->fast_flag;
+int bbc_get_fast_flag(struct bbc_struct *p_bbc) { return p_bbc->fast_flag; }
+
+void bbc_set_fast_flag(struct bbc_struct *p_bbc, int is_fast) {
+  bbc_set_fast_mode_callback((void *)p_bbc, is_fast);
 }
 
-void
-bbc_set_fast_flag(struct bbc_struct* p_bbc, int is_fast) {
-  bbc_set_fast_mode_callback((void*) p_bbc, is_fast);
-}
-
-void
-bbc_set_compat_old_1MHz_cycles(struct bbc_struct* p_bbc) {
+void bbc_set_compat_old_1MHz_cycles(struct bbc_struct *p_bbc) {
   p_bbc->is_compat_old_1MHz_cycles = 1;
 }
 
-static void
-bbc_reset_callback_baselines(struct bbc_struct* p_bbc) {
+static void bbc_reset_callback_baselines(struct bbc_struct *p_bbc) {
   /* Selects 0xFC00 - 0xFFFF which is broader than the needed 0xFC00 - 0xFEFF
    * for hardware registers, but that's fine.
    */
@@ -1879,19 +1756,14 @@ bbc_reset_callback_baselines(struct bbc_struct* p_bbc) {
   }
 }
 
-static void
-bbc_setup_indirect_mappings(struct bbc_struct* p_bbc,
-                            size_t map_size,
-                            size_t half_map_size,
-                            size_t map_offset) {
-  p_bbc->p_mapping_read_ind =
-      os_alloc_get_mapping_from_handle(
-          p_bbc->mem_handle,
-          (void*) (size_t) (K_BBC_MEM_READ_IND_ADDR - map_offset),
-          0,
-          map_size);
+static void bbc_setup_indirect_mappings(struct bbc_struct *p_bbc,
+                                        size_t map_size, size_t half_map_size,
+                                        size_t map_offset) {
+  p_bbc->p_mapping_read_ind = os_alloc_get_mapping_from_handle(
+      p_bbc->mem_handle, (void *)(size_t)(K_BBC_MEM_READ_IND_ADDR - map_offset),
+      0, map_size);
   p_bbc->p_mem_read_ind =
-      ((uint8_t*) os_alloc_get_mapping_addr(p_bbc->p_mapping_read_ind) +
+      ((uint8_t *)os_alloc_get_mapping_addr(p_bbc->p_mapping_read_ind) +
        map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_read_ind - map_offset), map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_read_ind + k_6502_addr_space_size),
@@ -1900,19 +1772,15 @@ bbc_setup_indirect_mappings(struct bbc_struct* p_bbc,
   os_alloc_make_mapping_read_only((p_bbc->p_mem_read_ind + k_bbc_ram_size),
                                   (k_6502_addr_space_size - k_bbc_ram_size));
 
-  p_bbc->p_mapping_write_ind =
-      os_alloc_get_mapping_from_handle(
-          p_bbc->mem_handle,
-          (void*) (size_t) (K_BBC_MEM_WRITE_IND_ADDR - map_offset),
-          0,
-          half_map_size);
+  p_bbc->p_mapping_write_ind = os_alloc_get_mapping_from_handle(
+      p_bbc->mem_handle,
+      (void *)(size_t)(K_BBC_MEM_WRITE_IND_ADDR - map_offset), 0,
+      half_map_size);
   /* Writeable dummy ROM region. */
-  p_bbc->p_mapping_write_ind_2 =
-      os_alloc_get_mapping(
-          (void*) (size_t) (K_BBC_MEM_WRITE_IND_ADDR + map_offset),
-          half_map_size);
+  p_bbc->p_mapping_write_ind_2 = os_alloc_get_mapping(
+      (void *)(size_t)(K_BBC_MEM_WRITE_IND_ADDR + map_offset), half_map_size);
   p_bbc->p_mem_write_ind =
-      ((uint8_t*) os_alloc_get_mapping_addr(p_bbc->p_mapping_write_ind) +
+      ((uint8_t *)os_alloc_get_mapping_addr(p_bbc->p_mapping_write_ind) +
        map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_write_ind - map_offset), map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_write_ind + k_6502_addr_space_size),
@@ -1931,17 +1799,16 @@ bbc_setup_indirect_mappings(struct bbc_struct* p_bbc,
       K_BBC_MEM_INACCESSIBLE_LEN);
 }
 
-static void
-bbc_CA2_changed_callback(void* p, int level, int output) {
-  struct bbc_struct* p_bbc;
-  struct via_struct* p_user_via;
+static void bbc_CA2_changed_callback(void *p, int level, int output) {
+  struct bbc_struct *p_bbc;
+  struct via_struct *p_user_via;
   uint8_t val;
 
   if (level || !output) {
     return;
   }
 
-  p_bbc = (struct bbc_struct*) p;
+  p_bbc = (struct bbc_struct *)p;
 
   if (p_bbc->p_printer_file == NULL) {
     p_bbc->p_printer_file = util_file_try_open("beebjit.printer", 1, 1);
@@ -1970,30 +1837,22 @@ bbc_CA2_changed_callback(void* p, int level, int output) {
   via_set_CA1(p_user_via, 1);
 }
 
-struct bbc_struct*
-bbc_create(int mode,
-           int is_master,
-           int has_sideways_ram,
-           uint8_t* p_os_rom,
-           int wd_1770_type,
-           int debug_flag,
-           int run_flag,
-           int print_flag,
-           int fast_flag,
-           int accurate_flag,
-           int fasttape_flag,
-           int test_map_flag,
-           const char* p_opt_flags,
-           const char* p_log_flags) {
-  struct timing_struct* p_timing;
-  struct state_6502* p_state_6502;
-  struct debug_struct* p_debug;
+struct bbc_struct *bbc_create(int mode, int is_master, int has_sideways_ram,
+                              uint8_t *p_os_rom, int wd_1770_type,
+                              int debug_flag, int run_flag, int print_flag,
+                              int fast_flag, int accurate_flag,
+                              int fasttape_flag, int test_map_flag,
+                              const char *p_opt_flags,
+                              const char *p_log_flags) {
+  struct timing_struct *p_timing;
+  struct state_6502 *p_state_6502;
+  struct debug_struct *p_debug;
   uint32_t cpu_scale_factor;
   size_t map_size;
   size_t half_map_size;
   size_t map_offset;
-  uint8_t* p_mem_raw;
-  uint8_t* p_os_start;
+  uint8_t *p_mem_raw;
+  uint8_t *p_os_start;
 
   int externally_clocked_via = 1;
   int externally_clocked_crtc = 1;
@@ -2001,16 +1860,14 @@ bbc_create(int mode,
   int synchronous_sound = 0;
   int is_65c12 = is_master;
 
-  struct bbc_struct* p_bbc = util_mallocz(sizeof(struct bbc_struct));
+  struct bbc_struct *p_bbc = util_mallocz(sizeof(struct bbc_struct));
 
   p_bbc->wakeup_rate = k_bbc_default_wakeup_rate;
-  (void) util_get_u32_option(&p_bbc->wakeup_rate,
-                             p_opt_flags,
-                             "bbc:wakeup-rate=");
+  (void)util_get_u32_option(&p_bbc->wakeup_rate, p_opt_flags,
+                            "bbc:wakeup-rate=");
   cpu_scale_factor = 1;
-  (void) util_get_u32_option(&cpu_scale_factor,
-                             p_opt_flags,
-                             "bbc:cpu-scale-factor=");
+  (void)util_get_u32_option(&cpu_scale_factor, p_opt_flags,
+                            "bbc:cpu-scale-factor=");
 
   p_bbc->thread_allocated = 0;
   p_bbc->running = 0;
@@ -2030,6 +1887,7 @@ bbc_create(int mode,
   p_bbc->handle_channel_write_bbc = -1;
   p_bbc->handle_channel_read_client = -1;
   p_bbc->handle_channel_write_client = -1;
+  p_bbc->timer_id_stop_cycles = 0xFFFFFFFF;
   p_bbc->timer_id_autoboot = -1;
   p_bbc->timer_id_test_nmi = -1;
 
@@ -2037,8 +1895,8 @@ bbc_create(int mode,
   if (util_has_option(p_opt_flags, "video:no-memory-sync")) {
     p_bbc->do_video_memory_sync = 0;
   }
-  p_bbc->do_paint_every_tick = util_has_option(p_opt_flags,
-                                               "video:paint_every_tick");
+  p_bbc->do_paint_every_tick =
+      util_has_option(p_opt_flags, "video:paint_every_tick");
 
   p_bbc->p_sleeper = os_time_create_sleeper();
   p_bbc->last_time_us = 0;
@@ -2075,21 +1933,18 @@ bbc_create(int mode,
   p_bbc->log_count_shadow_speed = 16;
   p_bbc->log_count_misc_unimplemented = 32;
 
-  p_bbc->p_mapping_raw =
-      os_alloc_get_mapping_from_handle(
-          p_bbc->mem_handle,
-          (void*) (size_t) (K_BBC_MEM_RAW_ADDR - map_offset),
-          0,
-          map_size);
+  p_bbc->p_mapping_raw = os_alloc_get_mapping_from_handle(
+      p_bbc->mem_handle, (void *)(size_t)(K_BBC_MEM_RAW_ADDR - map_offset), 0,
+      map_size);
   p_mem_raw =
-      ((uint8_t*) os_alloc_get_mapping_addr(p_bbc->p_mapping_raw) + map_offset);
+      ((uint8_t *)os_alloc_get_mapping_addr(p_bbc->p_mapping_raw) + map_offset);
   p_bbc->p_mem_raw = p_mem_raw;
   os_alloc_make_mapping_none((p_mem_raw - map_offset), map_offset);
   os_alloc_make_mapping_none((p_mem_raw + k_6502_addr_space_size), map_offset);
 
   /* Copy in the OS ROM. */
   p_os_start = (p_mem_raw + k_bbc_os_rom_offset);
-  (void) memcpy(p_os_start, p_bbc->p_os_rom, k_bbc_rom_size);
+  (void)memcpy(p_os_start, p_bbc->p_os_rom, k_bbc_rom_size);
 
   /* Runtime memory regions.
    * The write regions differ from the read regions for 6502 ROM addresses.
@@ -2105,14 +1960,11 @@ bbc_create(int mode,
     bbc_setup_indirect_mappings(p_bbc, map_size, half_map_size, map_offset);
   }
 
-  p_bbc->p_mapping_read =
-      os_alloc_get_mapping_from_handle(
-          p_bbc->mem_handle,
-          (void*) (size_t) (K_BBC_MEM_READ_FULL_ADDR - map_offset),
-          0,
-          map_size);
+  p_bbc->p_mapping_read = os_alloc_get_mapping_from_handle(
+      p_bbc->mem_handle,
+      (void *)(size_t)(K_BBC_MEM_READ_FULL_ADDR - map_offset), 0, map_size);
   p_bbc->p_mem_read =
-      ((uint8_t*) os_alloc_get_mapping_addr(p_bbc->p_mapping_read) +
+      ((uint8_t *)os_alloc_get_mapping_addr(p_bbc->p_mapping_read) +
        map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_read - map_offset), map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_read + k_6502_addr_space_size),
@@ -2122,19 +1974,15 @@ bbc_create(int mode,
   os_alloc_make_mapping_read_only((p_bbc->p_mem_read + k_bbc_ram_size),
                                   (k_6502_addr_space_size - k_bbc_ram_size));
 
-  p_bbc->p_mapping_write =
-      os_alloc_get_mapping_from_handle(
-          p_bbc->mem_handle,
-          (void*) (size_t) (K_BBC_MEM_WRITE_FULL_ADDR - map_offset),
-          0,
-          half_map_size);
+  p_bbc->p_mapping_write = os_alloc_get_mapping_from_handle(
+      p_bbc->mem_handle,
+      (void *)(size_t)(K_BBC_MEM_WRITE_FULL_ADDR - map_offset), 0,
+      half_map_size);
   /* Writeable dummy ROM region. */
-  p_bbc->p_mapping_write_2 =
-      os_alloc_get_mapping(
-          (void*) (size_t) (K_BBC_MEM_WRITE_FULL_ADDR + map_offset),
-          half_map_size);
+  p_bbc->p_mapping_write_2 = os_alloc_get_mapping(
+      (void *)(size_t)(K_BBC_MEM_WRITE_FULL_ADDR + map_offset), half_map_size);
   p_bbc->p_mem_write =
-      ((uint8_t*) os_alloc_get_mapping_addr(p_bbc->p_mapping_write) +
+      ((uint8_t *)os_alloc_get_mapping_addr(p_bbc->p_mapping_write) +
        map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_write - map_offset), map_offset);
   os_alloc_make_mapping_none((p_bbc->p_mem_write + k_6502_addr_space_size),
@@ -2144,8 +1992,8 @@ bbc_create(int mode,
 
   /* Special memory chunks on a Master. */
   if (p_bbc->is_master) {
-    p_bbc->p_mem_master = util_mallocz(
-        k_bbc_andy_size + k_bbc_hazel_size + k_bbc_lynne_size);
+    p_bbc->p_mem_master =
+        util_mallocz(k_bbc_andy_size + k_bbc_hazel_size + k_bbc_lynne_size);
     p_bbc->p_mem_andy = p_bbc->p_mem_master;
     p_bbc->p_mem_hazel = (p_bbc->p_mem_andy + k_bbc_andy_size);
     p_bbc->p_mem_lynne = (p_bbc->p_mem_hazel + k_bbc_hazel_size);
@@ -2197,14 +2045,10 @@ bbc_create(int mode,
     p_bbc->p_cmos = cmos_create(&p_bbc->options);
   }
 
-  p_bbc->p_system_via = via_create(k_via_system,
-                                   externally_clocked_via,
-                                   p_timing,
-                                   p_bbc);
-  p_bbc->p_user_via = via_create(k_via_user,
-                                 externally_clocked_via,
-                                 p_timing,
-                                 p_bbc);
+  p_bbc->p_system_via =
+      via_create(k_via_system, externally_clocked_via, p_timing, p_bbc);
+  p_bbc->p_user_via =
+      via_create(k_via_user, externally_clocked_via, p_timing, p_bbc);
   p_bbc->p_via_read_ORB_func = via_read_ORB;
   p_bbc->p_via_read_ORA_func = via_read_ORA;
   p_bbc->p_via_read_T1CL_func = via_read_T1CL_with_countdown;
@@ -2225,21 +2069,17 @@ bbc_create(int mode,
   p_bbc->p_via_write_ORAnh_func = via_write_ORAnh_with_countdown;
 
   p_bbc->p_keyboard = keyboard_create(p_timing, &p_bbc->options);
-  keyboard_set_virtual_updated_callback(p_bbc->p_keyboard,
-                                        bbc_virtual_keyboard_updated_callback,
-                                        p_bbc);
-  keyboard_set_fast_mode_callback(p_bbc->p_keyboard,
-                                  bbc_set_fast_mode_callback,
-                                  (void*) p_bbc);
+  keyboard_set_virtual_updated_callback(
+      p_bbc->p_keyboard, bbc_virtual_keyboard_updated_callback, p_bbc);
+  keyboard_set_fast_mode_callback(p_bbc->p_keyboard, bbc_set_fast_mode_callback,
+                                  (void *)p_bbc);
 
-  p_bbc->p_adc = adc_create(externally_clocked_adc,
-                            p_timing,
-                            p_bbc->p_system_via);
+  p_bbc->p_adc =
+      adc_create(externally_clocked_adc, p_timing, p_bbc->p_system_via);
   p_bbc->p_adc_write_control_func = adc_write_control_with_countdown;
 
-  p_bbc->p_joystick = joystick_create(p_bbc->p_system_via,
-                                      p_bbc->p_adc,
-                                      p_bbc->p_keyboard);
+  p_bbc->p_joystick =
+      joystick_create(p_bbc->p_system_via, p_bbc->p_adc, p_bbc->p_keyboard);
   if (util_has_option(p_opt_flags, "bbc:joystick-keyboard")) {
     joystick_set_use_keyboard(p_bbc->p_joystick, 1);
   }
@@ -2248,17 +2088,11 @@ bbc_create(int mode,
 
   p_bbc->p_teletext = teletext_create();
   p_bbc->p_render = render_create(p_bbc->p_teletext, &p_bbc->options);
-  p_bbc->p_video = video_create(p_bbc->p_mem_read,
-                                p_bbc->p_mem_master,
-                                externally_clocked_crtc,
-                                p_timing,
-                                p_bbc->p_render,
-                                p_bbc->p_teletext,
-                                p_bbc->p_system_via,
-                                bbc_framebuffer_ready_callback,
-                                p_bbc,
-                                &p_bbc->fast_flag,
-                                &p_bbc->options);
+  p_bbc->p_video = video_create(
+      p_bbc->p_mem_read, p_bbc->p_mem_master, externally_clocked_crtc, p_timing,
+      p_bbc->p_render, p_bbc->p_teletext, p_bbc->p_system_via,
+      bbc_framebuffer_ready_callback, p_bbc, &p_bbc->fast_flag,
+      &p_bbc->options);
   p_bbc->p_video_crtc_write_address_func = video_crtc_write_address;
   p_bbc->p_video_crtc_write_value_func = video_crtc_write_value_with_countdown;
   p_bbc->p_video_ula_write_ctrl_func = video_ula_write_ctrl_with_countdown;
@@ -2269,18 +2103,13 @@ bbc_create(int mode,
   p_bbc->p_drive_1 = disc_drive_create(1, p_timing, &p_bbc->options);
 
   if (p_bbc->is_wd_fdc) {
-    p_bbc->p_wd_fdc = wd_fdc_create(p_state_6502,
-                                    is_master,
-                                    p_bbc->is_wd_1772,
-                                    p_timing,
-                                    &p_bbc->options);
+    p_bbc->p_wd_fdc = wd_fdc_create(p_state_6502, is_master, p_bbc->is_wd_1772,
+                                    p_timing, &p_bbc->options);
     wd_fdc_set_drives(p_bbc->p_wd_fdc, p_bbc->p_drive_0, p_bbc->p_drive_1);
   } else {
-    p_bbc->p_intel_fdc = intel_fdc_create(p_state_6502,
-                                          p_timing,
-                                          &p_bbc->options);
-    intel_fdc_set_drives(p_bbc->p_intel_fdc,
-                         p_bbc->p_drive_0,
+    p_bbc->p_intel_fdc =
+        intel_fdc_create(p_state_6502, p_timing, &p_bbc->options);
+    intel_fdc_set_drives(p_bbc->p_intel_fdc, p_bbc->p_drive_0,
                          p_bbc->p_drive_1);
   }
 
@@ -2288,17 +2117,13 @@ bbc_create(int mode,
 
   p_bbc->p_tape = tape_create(p_timing, &p_bbc->options);
 
-  p_bbc->p_serial_ula = serial_ula_create(p_bbc->p_serial,
-                                          p_bbc->p_tape,
-                                          fasttape_flag,
-                                          &p_bbc->options);
+  p_bbc->p_serial_ula = serial_ula_create(p_bbc->p_serial, p_bbc->p_tape,
+                                          fasttape_flag, &p_bbc->options);
   serial_ula_set_fast_mode_callback(p_bbc->p_serial_ula,
-                                    bbc_set_fast_mode_callback,
-                                    (void*) p_bbc);
+                                    bbc_set_fast_mode_callback, (void *)p_bbc);
 
   /* Set up a virtual printer that prints to a file. */
-  via_set_CA2_changed_callback(p_bbc->p_user_via,
-                               bbc_CA2_changed_callback,
+  via_set_CA2_changed_callback(p_bbc->p_user_via, bbc_CA2_changed_callback,
                                p_bbc);
 
   p_debug = debug_create(p_bbc, debug_flag, &p_bbc->options);
@@ -2306,29 +2131,24 @@ bbc_create(int mode,
   p_bbc->p_debug = p_debug;
   p_bbc->options.p_debug_object = p_debug;
 
-  p_bbc->p_cpu_driver = cpu_driver_alloc(mode,
-                                         is_65c12,
-                                         p_state_6502,
-                                         &p_bbc->memory_access,
-                                         p_timing,
-                                         &p_bbc->options);
+  p_bbc->p_cpu_driver =
+      cpu_driver_alloc(mode, is_65c12, p_state_6502, &p_bbc->memory_access,
+                       p_timing, &p_bbc->options);
   cpu_driver_init(p_bbc->p_cpu_driver);
-  p_bbc->p_cpu_driver->p_funcs->set_reset_callback(p_bbc->p_cpu_driver,
-                                                   bbc_do_reset_callback,
-                                                   p_bbc);
+  p_bbc->p_cpu_driver->p_funcs->set_reset_callback(
+      p_bbc->p_cpu_driver, bbc_do_reset_callback, p_bbc);
 
   debug_init(p_debug);
 
   return p_bbc;
 }
 
-void
-bbc_destroy(struct bbc_struct* p_bbc) {
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
-  volatile int* p_running = &p_bbc->running;
-  volatile int* p_thread_allocated = &p_bbc->thread_allocated;
+void bbc_destroy(struct bbc_struct *p_bbc) {
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
+  volatile int *p_running = &p_bbc->running;
+  volatile int *p_thread_allocated = &p_bbc->thread_allocated;
 
-  (void) p_running;
+  (void)p_running;
   assert(!*p_running);
 
   if (p_bbc->p_printer_file != NULL) {
@@ -2336,7 +2156,7 @@ bbc_destroy(struct bbc_struct* p_bbc) {
   }
 
   if (*p_thread_allocated) {
-    (void) os_thread_destroy(p_bbc->p_thread_cpu);
+    (void)os_thread_destroy(p_bbc->p_thread_cpu);
   }
 
   p_cpu_driver->p_funcs->destroy(p_cpu_driver);
@@ -2385,9 +2205,8 @@ bbc_destroy(struct bbc_struct* p_bbc) {
   util_free(p_bbc);
 }
 
-void
-bbc_focus_lost_callback(void* p) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
+void bbc_focus_lost_callback(void *p) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
   /* Threading: careful, we're on the main thread, so only use the approved
    * queuing functions, and queue a special key to raise all keys.
    */
@@ -2395,28 +2214,23 @@ bbc_focus_lost_callback(void* p) {
                               k_keyboard_key_SPECIAL_release_all);
 }
 
-void
-bbc_set_nula(struct bbc_struct* p_bbc, int is_nula) {
+void bbc_set_nula(struct bbc_struct *p_bbc, int is_nula) {
   video_set_nula(p_bbc->p_video, is_nula);
 }
 
-void
-bbc_enable_extended_rom_addressing(struct bbc_struct* p_bbc) {
+void bbc_enable_extended_rom_addressing(struct bbc_struct *p_bbc) {
   p_bbc->is_extended_rom_addressing = 1;
   p_bbc->is_romsel_invalidated = 1;
   bbc_sideways_select(p_bbc, p_bbc->romsel);
 }
 
-void
-bbc_load_rom(struct bbc_struct* p_bbc,
-             uint8_t index,
-             uint8_t* p_rom_src) {
-  uint8_t* p_rom_dest = p_bbc->p_mem_sideways;
+void bbc_load_rom(struct bbc_struct *p_bbc, uint8_t index, uint8_t *p_rom_src) {
+  uint8_t *p_rom_dest = p_bbc->p_mem_sideways;
 
   assert(index < k_bbc_num_roms);
 
   p_rom_dest += (index * k_bbc_rom_size);
-  (void) memcpy(p_rom_dest, p_rom_src, k_bbc_rom_size);
+  (void)memcpy(p_rom_dest, p_rom_src, k_bbc_rom_size);
   if (index < 0xC) {
     p_bbc->is_extended_rom_addressing = 1;
   }
@@ -2424,20 +2238,16 @@ bbc_load_rom(struct bbc_struct* p_bbc,
   bbc_sideways_select(p_bbc, p_bbc->romsel);
 }
 
-void
-bbc_save_rom(struct bbc_struct* p_bbc,
-             uint8_t index,
-             uint8_t* p_dest) {
-  uint8_t* p_rom_src = p_bbc->p_mem_sideways;
+void bbc_save_rom(struct bbc_struct *p_bbc, uint8_t index, uint8_t *p_dest) {
+  uint8_t *p_rom_src = p_bbc->p_mem_sideways;
 
   assert(index < k_bbc_num_roms);
 
   p_rom_src += (index * k_bbc_rom_size);
-  (void) memcpy(p_dest, p_rom_src, k_bbc_rom_size);
+  (void)memcpy(p_dest, p_rom_src, k_bbc_rom_size);
 }
 
-void
-bbc_make_sideways_ram(struct bbc_struct* p_bbc, uint8_t index) {
+void bbc_make_sideways_ram(struct bbc_struct *p_bbc, uint8_t index) {
   assert(index < k_bbc_num_roms);
   assert(p_bbc->has_sideways_ram);
   p_bbc->is_sideways_ram_bank[index] = 1;
@@ -2448,13 +2258,12 @@ bbc_make_sideways_ram(struct bbc_struct* p_bbc, uint8_t index) {
   bbc_sideways_select(p_bbc, p_bbc->romsel);
 }
 
-static void
-bbc_power_on_memory_reset(struct bbc_struct* p_bbc) {
+static void bbc_power_on_memory_reset(struct bbc_struct *p_bbc) {
   uint32_t i;
 
-  uint8_t* p_mem_raw = p_bbc->p_mem_raw;
-  uint8_t* p_mem_sideways = p_bbc->p_mem_sideways;
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+  uint8_t *p_mem_raw = p_bbc->p_mem_raw;
+  uint8_t *p_mem_sideways = p_bbc->p_mem_sideways;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
   /* Clear memory. */
   /* EMU NOTE: skullduggery! On a lot of BBCs, the power-on DRAM state is 0xFF,
@@ -2464,38 +2273,34 @@ bbc_power_on_memory_reset(struct bbc_struct* p_bbc) {
    * We cater for both of these quirks below.
    * Full story: https://github.com/mattgodbolt/jsbeeb/issues/105
    */
-  (void) memset(p_mem_raw, '\xFF', k_bbc_sideways_offset);
-  (void) memset(p_mem_raw, '\0', 0x100);
+  (void)memset(p_mem_raw, '\xFF', k_bbc_sideways_offset);
+  (void)memset(p_mem_raw, '\0', 0x100);
 
   /* Clear sideways memory, if any. */
   for (i = 0; i < k_bbc_num_roms; ++i) {
     if (!p_bbc->is_sideways_ram_bank[i]) {
       continue;
     }
-    (void) memset((p_mem_sideways + (i * k_bbc_rom_size)),
-                  '\0',
-                  k_bbc_rom_size);
+    (void)memset((p_mem_sideways + (i * k_bbc_rom_size)), '\0', k_bbc_rom_size);
   }
 
   /* Clear Master memory. */
   if (p_bbc->is_master) {
-    (void) memset(p_bbc->p_mem_lynne, '\0', k_bbc_lynne_size);
-    (void) memset(p_bbc->p_mem_hazel, '\0', k_bbc_hazel_size);
-    (void) memset(p_bbc->p_mem_andy, '\0', k_bbc_andy_size);
+    (void)memset(p_bbc->p_mem_lynne, '\0', k_bbc_lynne_size);
+    (void)memset(p_bbc->p_mem_hazel, '\0', k_bbc_hazel_size);
+    (void)memset(p_bbc->p_mem_andy, '\0', k_bbc_andy_size);
 
-    (void) bbc_set_acccon(p_bbc, 0);
+    (void)bbc_set_acccon(p_bbc, 0);
   }
 
   p_bbc->is_romsel_invalidated = 1;
   bbc_sideways_select(p_bbc, 0);
 
-  p_cpu_driver->p_funcs->memory_range_invalidate(p_cpu_driver,
-                                                 0,
+  p_cpu_driver->p_funcs->memory_range_invalidate(p_cpu_driver, 0,
                                                  k_6502_addr_space_size);
 }
 
-static void
-bbc_power_on_other_reset(struct bbc_struct* p_bbc) {
+static void bbc_power_on_other_reset(struct bbc_struct *p_bbc) {
   p_bbc->IC32 = 0;
 
   bbc_reset_callback_baselines(p_bbc);
@@ -2503,15 +2308,14 @@ bbc_power_on_other_reset(struct bbc_struct* p_bbc) {
   /* TODO: decide if the stop cycles timer should be reset or not. */
 }
 
-void
-bbc_power_on_reset(struct bbc_struct* p_bbc) {
-  struct timing_struct* p_timing = p_bbc->p_timing;
-  struct keyboard_struct* p_keyboard = p_bbc->p_keyboard;
+void bbc_power_on_reset(struct bbc_struct *p_bbc) {
+  struct timing_struct *p_timing = p_bbc->p_timing;
+  struct keyboard_struct *p_keyboard = p_bbc->p_keyboard;
   int32_t timer_id_autoboot = p_bbc->timer_id_autoboot;
 
   if (timer_id_autoboot != -1) {
     if (timing_timer_is_running(p_timing, timer_id_autoboot)) {
-      (void) timing_stop_timer(p_timing, timer_id_autoboot);
+      (void)timing_stop_timer(p_timing, timer_id_autoboot);
     }
   }
 
@@ -2554,103 +2358,82 @@ bbc_power_on_reset(struct bbc_struct* p_bbc) {
   if (p_bbc->autoboot_flag) {
     keyboard_system_key_pressed(p_keyboard, k_keyboard_key_shift_left);
     /* 1.5s is enough for the Master Compact, which is slowest. */
-    (void) timing_start_timer_with_value(p_timing, timer_id_autoboot, 3000000);
+    (void)timing_start_timer_with_value(p_timing, timer_id_autoboot, 3000000);
   }
 }
 
-struct cpu_driver*
-bbc_get_cpu_driver(struct bbc_struct* p_bbc) {
+struct cpu_driver *bbc_get_cpu_driver(struct bbc_struct *p_bbc) {
   return p_bbc->p_cpu_driver;
 }
 
-void
-bbc_set_pc(struct bbc_struct* p_bbc, uint16_t pc) {
-  struct state_6502* p_state_6502 = bbc_get_6502(p_bbc);
+void bbc_set_pc(struct bbc_struct *p_bbc, uint16_t pc) {
+  struct state_6502 *p_state_6502 = bbc_get_6502(p_bbc);
   state_6502_set_pc(p_state_6502, pc);
 }
 
-struct state_6502*
-bbc_get_6502(struct bbc_struct* p_bbc) {
+struct state_6502 *bbc_get_6502(struct bbc_struct *p_bbc) {
   return p_bbc->p_state_6502;
 }
 
-struct via_struct*
-bbc_get_sysvia(struct bbc_struct* p_bbc) {
+struct via_struct *bbc_get_sysvia(struct bbc_struct *p_bbc) {
   return p_bbc->p_system_via;
 }
 
-struct via_struct*
-bbc_get_uservia(struct bbc_struct* p_bbc) {
+struct via_struct *bbc_get_uservia(struct bbc_struct *p_bbc) {
   return p_bbc->p_user_via;
 }
 
-struct keyboard_struct*
-bbc_get_keyboard(struct bbc_struct* p_bbc) {
+struct keyboard_struct *bbc_get_keyboard(struct bbc_struct *p_bbc) {
   return p_bbc->p_keyboard;
 }
 
-struct sound_struct*
-bbc_get_sound(struct bbc_struct* p_bbc) {
+struct sound_struct *bbc_get_sound(struct bbc_struct *p_bbc) {
   return p_bbc->p_sound;
 }
 
-struct video_struct*
-bbc_get_video(struct bbc_struct* p_bbc) {
+struct video_struct *bbc_get_video(struct bbc_struct *p_bbc) {
   return p_bbc->p_video;
 }
 
-struct render_struct*
-bbc_get_render(struct bbc_struct* p_bbc) {
+struct render_struct *bbc_get_render(struct bbc_struct *p_bbc) {
   return p_bbc->p_render;
 }
 
-struct mc6850_struct*
-bbc_get_serial(struct bbc_struct* p_bbc) {
+struct mc6850_struct *bbc_get_serial(struct bbc_struct *p_bbc) {
   return p_bbc->p_serial;
 }
 
-struct serial_ula_struct*
-bbc_get_serial_ula(struct bbc_struct* p_bbc) {
+struct serial_ula_struct *bbc_get_serial_ula(struct bbc_struct *p_bbc) {
   return p_bbc->p_serial_ula;
 }
 
-struct cmos_struct*
-bbc_get_cmos(struct bbc_struct* p_bbc) {
+struct cmos_struct *bbc_get_cmos(struct bbc_struct *p_bbc) {
   return p_bbc->p_cmos;
 }
 
-struct timing_struct*
-bbc_get_timing(struct bbc_struct* p_bbc) {
+struct timing_struct *bbc_get_timing(struct bbc_struct *p_bbc) {
   return p_bbc->p_timing;
 }
 
-struct wd_fdc_struct*
-bbc_get_wd_fdc(struct bbc_struct* p_bbc) {
+struct wd_fdc_struct *bbc_get_wd_fdc(struct bbc_struct *p_bbc) {
   return p_bbc->p_wd_fdc;
 }
 
-struct disc_drive_struct*
-bbc_get_drive_0(struct bbc_struct* p_bbc) {
+struct disc_drive_struct *bbc_get_drive_0(struct bbc_struct *p_bbc) {
   return p_bbc->p_drive_0;
 }
 
-struct disc_drive_struct*
-bbc_get_drive_1(struct bbc_struct* p_bbc) {
+struct disc_drive_struct *bbc_get_drive_1(struct bbc_struct *p_bbc) {
   return p_bbc->p_drive_1;
 }
 
-struct adc_struct*
-bbc_get_adc(struct bbc_struct* p_bbc) {
+struct adc_struct *bbc_get_adc(struct bbc_struct *p_bbc) {
   return p_bbc->p_adc;
 }
 
-uint8_t
-bbc_get_IC32(struct bbc_struct* p_bbc) {
-  return p_bbc->IC32;
-}
+uint8_t bbc_get_IC32(struct bbc_struct *p_bbc) { return p_bbc->IC32; }
 
-void
-bbc_set_IC32(struct bbc_struct* p_bbc, uint8_t val) {
+void bbc_set_IC32(struct bbc_struct *p_bbc, uint8_t val) {
   p_bbc->IC32 = val;
 
   /* IC32 is the addressable latch. It selects what peripheral(s) are active on
@@ -2669,21 +2452,16 @@ bbc_set_IC32(struct bbc_struct* p_bbc, uint8_t val) {
   video_IC32_updated(p_bbc->p_video, val);
 }
 
-uint8_t*
-bbc_get_mem_read(struct bbc_struct* p_bbc) {
+uint8_t *bbc_get_mem_read(struct bbc_struct *p_bbc) {
   return p_bbc->p_mem_read;
 }
 
-uint8_t*
-bbc_get_mem_write(struct bbc_struct* p_bbc) {
+uint8_t *bbc_get_mem_write(struct bbc_struct *p_bbc) {
   return p_bbc->p_mem_write;
 }
 
-void
-bbc_set_memory_block(struct bbc_struct* p_bbc,
-                     uint16_t addr,
-                     uint16_t len,
-                     uint8_t* p_src_mem) {
+void bbc_set_memory_block(struct bbc_struct *p_bbc, uint16_t addr, uint16_t len,
+                          uint8_t *p_src_mem) {
   size_t count = 0;
   while (count < len) {
     bbc_memory_write(p_bbc, addr, p_src_mem[count]);
@@ -2692,12 +2470,10 @@ bbc_set_memory_block(struct bbc_struct* p_bbc,
   }
 }
 
-void
-bbc_memory_write(struct bbc_struct* p_bbc,
-                 uint16_t addr_6502,
-                 uint8_t val) {
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
-  uint8_t* p_mem_raw = p_bbc->p_mem_raw;
+void bbc_memory_write(struct bbc_struct *p_bbc, uint16_t addr_6502,
+                      uint8_t val) {
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
+  uint8_t *p_mem_raw = p_bbc->p_mem_raw;
 
   /* Allow a forced write to ROM using this API -- use the fully read/write
    * mapping.
@@ -2707,11 +2483,8 @@ bbc_memory_write(struct bbc_struct* p_bbc,
   p_cpu_driver->p_funcs->memory_range_invalidate(p_cpu_driver, addr_6502, 1);
 }
 
-void
-bbc_get_address_details(struct bbc_struct* p_bbc,
-                        int* p_out_is_register,
-                        int* p_out_is_rom,
-                        uint16_t addr_6502) {
+void bbc_get_address_details(struct bbc_struct *p_bbc, int *p_out_is_register,
+                             int *p_out_is_rom, uint16_t addr_6502) {
   /* 0x0000 - 0x7FFF */
   if (addr_6502 < k_bbc_sideways_offset) {
     *p_out_is_register = 0;
@@ -2726,8 +2499,7 @@ bbc_get_address_details(struct bbc_struct* p_bbc,
       *p_out_is_rom = 0;
       return;
     }
-    if (p_bbc->is_master &&
-        (p_bbc->romsel & k_romsel_andy) &&
+    if (p_bbc->is_master && (p_bbc->romsel & k_romsel_andy) &&
         (addr_6502 < (k_bbc_sideways_offset + k_bbc_andy_size))) {
       *p_out_is_rom = 0;
       return;
@@ -2743,8 +2515,7 @@ bbc_get_address_details(struct bbc_struct* p_bbc,
     return;
   }
   *p_out_is_register = 0;
-  if (p_bbc->is_master &&
-      (p_bbc->acccon & k_acccon_hazel) &&
+  if (p_bbc->is_master && (p_bbc->acccon & k_acccon_hazel) &&
       (addr_6502 < (k_bbc_os_rom_offset + k_bbc_hazel_size))) {
     *p_out_is_rom = 0;
     return;
@@ -2752,21 +2523,12 @@ bbc_get_address_details(struct bbc_struct* p_bbc,
   *p_out_is_rom = 1;
 }
 
-int
-bbc_get_run_flag(struct bbc_struct* p_bbc) {
-  return p_bbc->run_flag;
-}
+int bbc_get_run_flag(struct bbc_struct *p_bbc) { return p_bbc->run_flag; }
 
-int
-bbc_get_print_flag(struct bbc_struct* p_bbc) {
-  return p_bbc->print_flag;
-}
+int bbc_get_print_flag(struct bbc_struct *p_bbc) { return p_bbc->print_flag; }
 
-static void
-bbc_do_sleep(struct bbc_struct* p_bbc,
-             uint64_t last_time_us,
-             uint64_t curr_time_us,
-             uint64_t delta_us) {
+static void bbc_do_sleep(struct bbc_struct *p_bbc, uint64_t last_time_us,
+                         uint64_t curr_time_us, uint64_t delta_us) {
   uint64_t next_wakeup_time_us = (last_time_us + delta_us);
   int64_t spare_time_us = (next_wakeup_time_us - curr_time_us);
 
@@ -2778,22 +2540,21 @@ bbc_do_sleep(struct bbc_struct* p_bbc,
     /* Missed a tick.
      * In all cases, don't sleep.
      */
-     if (spare_time_us >= -20000) {
-       /* If it's a small miss, keep the existing timing expectations so that
-        * virtual time can catch up to wall time.
-        */
-     } else {
-       /* If it's a large miss, perhaps the system was paused in the
-        * debugger or some other good reason, so reset timing expectations
-        * to avoid a huge flurry of catch-up at 100% CPU.
-        */
-       p_bbc->last_time_us = curr_time_us;
-     }
+    if (spare_time_us >= -20000) {
+      /* If it's a small miss, keep the existing timing expectations so that
+       * virtual time can catch up to wall time.
+       */
+    } else {
+      /* If it's a large miss, perhaps the system was paused in the
+       * debugger or some other good reason, so reset timing expectations
+       * to avoid a huge flurry of catch-up at 100% CPU.
+       */
+      p_bbc->last_time_us = curr_time_us;
+    }
   }
 }
 
-static void
-bbc_do_log_speed(struct bbc_struct* p_bbc, uint64_t curr_time_us) {
+static void bbc_do_log_speed(struct bbc_struct *p_bbc, uint64_t curr_time_us) {
   uint64_t curr_cycles;
   uint64_t curr_frames;
   uint64_t curr_crtc_advances;
@@ -2814,8 +2575,8 @@ bbc_do_log_speed(struct bbc_struct* p_bbc, uint64_t curr_time_us) {
   double c1_ps;
   double c2_ps;
 
-  struct video_struct* p_video = p_bbc->p_video;
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+  struct video_struct *p_video = p_bbc->p_video;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
   if (p_bbc->last_time_us_perf == 0) {
     p_bbc->last_time_us_perf = curr_time_us;
@@ -2846,15 +2607,9 @@ bbc_do_log_speed(struct bbc_struct* p_bbc, uint64_t curr_time_us) {
   c1_ps = (delta_c1 / delta_s);
   c2_ps = (delta_c2 / delta_s);
 
-  log_do_log(k_log_perf,
-             k_log_info,
+  log_do_log(k_log_perf, k_log_info,
              " %.1f fps, %.1f Mhz, %.1f crtc/s %.1f hw/s %.1f c1/s %.1f c2/s",
-             fps,
-             mhz,
-             crtc_ps,
-             hw_reg_ps,
-             c1_ps,
-             c2_ps);
+             fps, mhz, crtc_ps, hw_reg_ps, c1_ps, c2_ps);
 
   p_bbc->last_cycles = curr_cycles;
   p_bbc->last_frames = curr_frames;
@@ -2865,9 +2620,8 @@ bbc_do_log_speed(struct bbc_struct* p_bbc, uint64_t curr_time_us) {
   p_bbc->last_c2 = curr_c2;
 }
 
-int
-bbc_replay_seek(struct bbc_struct* p_bbc, uint64_t seek_target) {
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+int bbc_replay_seek(struct bbc_struct *p_bbc, uint64_t seek_target) {
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
   if (!keyboard_can_rewind(p_bbc->p_keyboard)) {
     return 0;
@@ -2876,21 +2630,45 @@ bbc_replay_seek(struct bbc_struct* p_bbc, uint64_t seek_target) {
   p_bbc->rewind_to_cycles = seek_target;
 
   p_cpu_driver->p_funcs->apply_flags(
-      p_cpu_driver,
-      (k_cpu_flag_hard_reset | k_cpu_flag_replay),
-      0);
+      p_cpu_driver, (k_cpu_flag_hard_reset | k_cpu_flag_replay), 0);
 
   return 1;
 }
 
-static inline void
-bbc_check_alt_keys(struct bbc_struct* p_bbc) {
-  struct keyboard_struct* p_keyboard = p_bbc->p_keyboard;
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+static void bbc_start_timer_tick(struct bbc_struct *p_bbc);
+
+void bbc_run_slice(struct bbc_struct *p_bbc, uint64_t cycles) {
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
+
+  printf("bbc_run_slice start: requesting %" PRIu64 " cycles\n", cycles);
+
+  if (!p_bbc->thread_allocated) {
+    bbc_start_timer_tick(p_bbc);
+    p_bbc->thread_allocated = 1;
+    p_bbc->running = 1;
+    /* Force fast mode to avoid sleeping in callbacks */
+    bbc_set_fast_flag(p_bbc, 1);
+  }
+
+  /* Set a stop timer to force return after 'cycles' */
+  bbc_set_stop_cycles(p_bbc, cycles);
+
+  /* Run CPU */
+  p_cpu_driver->p_funcs->enter(p_cpu_driver);
+
+  /* Clear exit flags so we can run again */
+  p_cpu_driver->flags &= ~k_cpu_flag_exited;
+
+  printf("bbc_run_slice end\n");
+}
+
+static inline void bbc_check_alt_keys(struct bbc_struct *p_bbc) {
+  struct keyboard_struct *p_keyboard = p_bbc->p_keyboard;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
   if (keyboard_consume_key_press(p_keyboard, k_keyboard_key_home)) {
     /* Trigger debugger. */
-    volatile int* p_debug_interrupt = debug_get_interrupt(p_bbc->p_debug);
+    volatile int *p_debug_interrupt = debug_get_interrupt(p_bbc->p_debug);
     *p_debug_interrupt = 1;
   }
 
@@ -2922,21 +2700,20 @@ bbc_check_alt_keys(struct bbc_struct* p_bbc) {
       seek_target = 0;
     }
 
-    (void) bbc_replay_seek(p_bbc, seek_target);
+    (void)bbc_replay_seek(p_bbc, seek_target);
   }
 }
 
-static void
-bbc_cycles_timer_callback(void* p) {
+static void bbc_cycles_timer_callback(void *p) {
   uint64_t delta_us;
   uint64_t cycles_next_run;
   int64_t refreshed_time;
   uint64_t curr_time_us;
 
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  struct timing_struct* p_timing = p_bbc->p_timing;
-  struct keyboard_struct* p_keyboard = p_bbc->p_keyboard;
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  struct timing_struct *p_timing = p_bbc->p_timing;
+  struct keyboard_struct *p_keyboard = p_bbc->p_keyboard;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
   uint64_t last_time_us = p_bbc->last_time_us;
 
   /* Pull physical key events from system thread, always.
@@ -2952,13 +2729,12 @@ bbc_cycles_timer_callback(void* p) {
   p_bbc->last_time_us = curr_time_us;
 
   if (p_bbc->log_timestamp) {
-    log_do_log(k_log_perf,
-               k_log_info,
-               "time delta: %"PRIu64, (curr_time_us - last_time_us));
+    log_do_log(k_log_perf, k_log_info, "time delta: %" PRIu64,
+               (curr_time_us - last_time_us));
   }
 
   if (!p_bbc->fast_flag) {
-    struct sound_struct* p_sound = p_bbc->p_sound;
+    struct sound_struct *p_sound = p_bbc->p_sound;
     /* Slow mode.
      * Slow mode, or "real time" mode is where the system executes at normal
      * speed, i.e. a 2Mhz BBC executes at 2Mhz in real time. Host CPU usage
@@ -3002,10 +2778,8 @@ bbc_cycles_timer_callback(void* p) {
     delta_us = (curr_time_us - last_time_us);
   }
 
-  (void) timing_adjust_timer_value(p_timing,
-                                   &refreshed_time,
-                                   p_bbc->timer_id_cycles,
-                                   cycles_next_run);
+  (void)timing_adjust_timer_value(p_timing, &refreshed_time,
+                                  p_bbc->timer_id_cycles, cycles_next_run);
 
   assert(refreshed_time > 0);
 
@@ -3031,17 +2805,14 @@ bbc_cycles_timer_callback(void* p) {
   p_cpu_driver->p_funcs->housekeeping_tick(p_cpu_driver);
 }
 
-static void
-bbc_start_timer_tick(struct bbc_struct* p_bbc) {
+static void bbc_start_timer_tick(struct bbc_struct *p_bbc) {
   uint32_t option_cycles_per_run;
   uint64_t speed;
 
-  struct timing_struct* p_timing = p_bbc->p_timing;
+  struct timing_struct *p_timing = p_bbc->p_timing;
 
-  p_bbc->timer_id_cycles = timing_register_timer(p_timing,
-                                                 "bbc_cycles",
-                                                 bbc_cycles_timer_callback,
-                                                 p_bbc);
+  p_bbc->timer_id_cycles = timing_register_timer(
+      p_timing, "bbc_cycles", bbc_cycles_timer_callback, p_bbc);
 
   /* Normal mode is when the system is running at real time, aka. "slow" mode.
    * Fast mode is when the system is running the CPU as fast as possible.
@@ -3068,24 +2839,22 @@ bbc_start_timer_tick(struct bbc_struct* p_bbc) {
 
   p_bbc->cycles_per_run_fast = (speed / p_bbc->wakeup_rate);
 
-  if (util_get_u32_option(&option_cycles_per_run,
-                          p_bbc->options.p_opt_flags,
+  if (util_get_u32_option(&option_cycles_per_run, p_bbc->options.p_opt_flags,
                           "bbc:cycles-per-run=")) {
     p_bbc->cycles_per_run_fast = option_cycles_per_run;
   }
 
-  (void) timing_start_timer_with_value(p_timing, p_bbc->timer_id_cycles, 1);
+  (void)timing_start_timer_with_value(p_timing, p_bbc->timer_id_cycles, 1);
 
   p_bbc->last_time_us = os_time_get_us();
 }
 
-static void*
-bbc_cpu_thread(void* p) {
+static void *bbc_cpu_thread(void *p) {
   int exited;
   struct bbc_message message;
 
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
   bbc_start_timer_tick(p_bbc);
 
@@ -3093,7 +2862,7 @@ bbc_cpu_thread(void* p) {
   bbc_set_fast_flag(p_bbc, p_bbc->fast_flag);
 
   exited = p_cpu_driver->p_funcs->enter(p_cpu_driver);
-  (void) exited;
+  (void)exited;
   assert(exited == 1);
   assert(p_cpu_driver->p_funcs->get_flags(p_cpu_driver) & k_cpu_flag_exited);
 
@@ -3106,8 +2875,7 @@ bbc_cpu_thread(void* p) {
   return NULL;
 }
 
-void
-bbc_run_async(struct bbc_struct* p_bbc) {
+void bbc_run_async(struct bbc_struct *p_bbc) {
   p_bbc->p_thread_cpu = os_thread_create(bbc_cpu_thread, p_bbc);
 
   assert(!p_bbc->thread_allocated);
@@ -3119,40 +2887,32 @@ bbc_run_async(struct bbc_struct* p_bbc) {
   sound_start_playing(p_bbc->p_sound);
 }
 
-uint32_t
-bbc_get_run_result(struct bbc_struct* p_bbc) {
-  volatile uint32_t* p_ret = &p_bbc->exit_value;
-  volatile int* p_running = &p_bbc->running;
+uint32_t bbc_get_run_result(struct bbc_struct *p_bbc) {
+  volatile uint32_t *p_ret = &p_bbc->exit_value;
+  volatile int *p_running = &p_bbc->running;
 
-  (void) p_running;
+  (void)p_running;
   assert(!*p_running);
 
   return *p_ret;
 }
 
-void
-bbc_set_channel_handles(struct bbc_struct* p_bbc,
-                        intptr_t handle_channel_read_bbc,
-                        intptr_t handle_channel_write_bbc,
-                        intptr_t handle_channel_read_client,
-                        intptr_t handle_channel_write_client) {
+void bbc_set_channel_handles(struct bbc_struct *p_bbc,
+                             intptr_t handle_channel_read_bbc,
+                             intptr_t handle_channel_write_bbc,
+                             intptr_t handle_channel_read_client,
+                             intptr_t handle_channel_write_client) {
   p_bbc->handle_channel_read_bbc = handle_channel_read_bbc;
   p_bbc->handle_channel_write_bbc = handle_channel_write_bbc;
   p_bbc->handle_channel_read_client = handle_channel_read_client;
   p_bbc->handle_channel_write_client = handle_channel_write_client;
 }
 
-void
-bbc_add_disc(struct bbc_struct* p_bbc,
-             const char* p_filename,
-             int drive,
-             int is_writeable,
-             int is_mutable,
-             int convert_to_hfe,
-             int convert_to_ssd,
-             int convert_to_adl) {
-  struct disc_drive_struct* p_drive;
-  struct disc_struct* p_disc;
+void bbc_add_disc(struct bbc_struct *p_bbc, const char *p_filename, int drive,
+                  int is_writeable, int is_mutable, int convert_to_hfe,
+                  int convert_to_ssd, int convert_to_adl) {
+  struct disc_drive_struct *p_drive;
+  struct disc_struct *p_disc;
 
   assert((drive >= 0) && (drive <= 1));
 
@@ -3162,13 +2922,8 @@ bbc_add_disc(struct bbc_struct* p_bbc,
     p_drive = p_bbc->p_drive_1;
   }
 
-  p_disc = disc_create(p_filename,
-                       is_writeable,
-                       is_mutable,
-                       convert_to_hfe,
-                       convert_to_ssd,
-                       convert_to_adl,
-                       &p_bbc->options);
+  p_disc = disc_create(p_filename, is_writeable, is_mutable, convert_to_hfe,
+                       convert_to_ssd, convert_to_adl, &p_bbc->options);
   if (p_disc == NULL) {
     util_bail("disc_create failed");
   }
@@ -3176,11 +2931,9 @@ bbc_add_disc(struct bbc_struct* p_bbc,
   disc_drive_add_disc(p_drive, p_disc);
 }
 
-void
-bbc_add_raw_disc(struct bbc_struct* p_bbc,
-                 const char* p_filename,
-                 const char* p_spec) {
-  struct disc_struct* p_disc = disc_create_from_raw(p_filename, p_spec);
+void bbc_add_raw_disc(struct bbc_struct *p_bbc, const char *p_filename,
+                      const char *p_spec) {
+  struct disc_struct *p_disc = disc_create_from_raw(p_filename, p_spec);
 
   if (p_disc == NULL) {
     util_bail("disc_create_from_raw failed");
@@ -3189,57 +2942,50 @@ bbc_add_raw_disc(struct bbc_struct* p_bbc,
   disc_drive_add_disc(p_bbc->p_drive_0, p_disc);
 }
 
-void
-bbc_add_tape(struct bbc_struct* p_bbc, const char* p_file_name) {
+void bbc_add_tape(struct bbc_struct *p_bbc, const char *p_file_name) {
   tape_add_tape(p_bbc->p_tape, p_file_name);
 }
 
-static void
-bbc_stop_cycles_timer_callback(void* p) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  struct cpu_driver* p_cpu_driver = p_bbc->p_cpu_driver;
+static void bbc_stop_cycles_timer_callback(void *p) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
-  (void) timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_stop_cycles);
+  (void)timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_stop_cycles);
 
   p_cpu_driver->p_funcs->apply_flags(p_cpu_driver, k_cpu_flag_exited, 0);
   p_cpu_driver->p_funcs->set_exit_value(p_cpu_driver, 0xFFFFFFFE);
 }
 
-void
-bbc_set_stop_cycles(struct bbc_struct* p_bbc, uint64_t cycles) {
-  struct timing_struct* p_timing = p_bbc->p_timing;
-  uint32_t id = timing_register_timer(p_bbc->p_timing,
-                                      "bbc_stop_cycles",
-                                      bbc_stop_cycles_timer_callback,
-                                      p_bbc);
-  p_bbc->timer_id_stop_cycles = id;
-  (void) timing_start_timer_with_value(p_timing, id, cycles);
+void bbc_set_stop_cycles(struct bbc_struct *p_bbc, uint64_t cycles) {
+  struct timing_struct *p_timing = p_bbc->p_timing;
+  uint32_t id = p_bbc->timer_id_stop_cycles;
+
+  if (id == 0xFFFFFFFF) {
+    id = timing_register_timer(p_bbc->p_timing, "bbc_stop_cycles",
+                               bbc_stop_cycles_timer_callback, p_bbc);
+    p_bbc->timer_id_stop_cycles = id;
+  }
+  (void)timing_start_timer_with_value(p_timing, id, cycles);
 }
 
-static void
-bbc_autoboot_timer_callback(void* p) {
-  struct bbc_struct* p_bbc = (struct bbc_struct*) p;
-  struct keyboard_struct* p_keyboard = p_bbc->p_keyboard;
+static void bbc_autoboot_timer_callback(void *p) {
+  struct bbc_struct *p_bbc = (struct bbc_struct *)p;
+  struct keyboard_struct *p_keyboard = p_bbc->p_keyboard;
 
-  (void) timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_autoboot);
+  (void)timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_autoboot);
 
   keyboard_system_key_released(p_keyboard, k_keyboard_key_shift_left);
 }
 
-void
-bbc_set_autoboot(struct bbc_struct* p_bbc, int autoboot_flag) {
+void bbc_set_autoboot(struct bbc_struct *p_bbc, int autoboot_flag) {
   if (autoboot_flag && (p_bbc->timer_id_autoboot == -1)) {
-    p_bbc->timer_id_autoboot =
-        timing_register_timer(p_bbc->p_timing,
-                              "bbc_autoboot",
-                              bbc_autoboot_timer_callback,
-                              p_bbc);
+    p_bbc->timer_id_autoboot = timing_register_timer(
+        p_bbc->p_timing, "bbc_autoboot", bbc_autoboot_timer_callback, p_bbc);
   }
   p_bbc->autoboot_flag = autoboot_flag;
 }
 
-void
-bbc_set_commands(struct bbc_struct* p_bbc, const char* p_commands) {
+void bbc_set_commands(struct bbc_struct *p_bbc, const char *p_commands) {
   debug_set_commands(p_bbc->p_debug, p_commands);
 }
 

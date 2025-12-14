@@ -6,9 +6,9 @@
 #include "os_channel.h"
 #include "os_poller.h"
 #include "os_sound.h"
-#include "os_time.h"
 #include "os_terminal.h"
 #include "os_thread.h"
+#include "os_time.h"
 #include "os_window.h"
 #include "render.h"
 #include "serial_ula.h"
@@ -37,22 +37,18 @@ enum {
 };
 
 static int s_argc;
-static const char** s_argv;
+static const char **s_argv;
 
-static void
-main_save_frame(const char* p_frames_dir,
-                uint32_t save_frame_count,
-                struct render_struct* p_render) {
+#ifndef __EMSCRIPTEN__
+static void main_save_frame(const char *p_frames_dir, uint32_t save_frame_count,
+                            struct render_struct *p_render) {
   char file_name[256];
-  struct util_file* p_file;
-  uint32_t* p_buffer = render_get_buffer(p_render);
+  struct util_file *p_file;
+  uint32_t *p_buffer = render_get_buffer(p_render);
   uint32_t size = render_get_buffer_size(p_render);
 
-  (void) snprintf(file_name,
-                  sizeof(file_name),
-                  "%s/beebjit_frame_%d.bgra",
-                  p_frames_dir,
-                  save_frame_count);
+  (void)snprintf(file_name, sizeof(file_name), "%s/beebjit_frame_%d.bgra",
+                 p_frames_dir, save_frame_count);
   p_file = util_file_open(&file_name[0], 1, 1);
   if (p_file == NULL) {
     util_bail("util_file_open failed");
@@ -62,46 +58,132 @@ main_save_frame(const char* p_frames_dir,
 
   util_file_close(p_file);
 }
+#endif
 
-static void
-beebjit_main(void) {
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+static struct bbc_struct *g_p_bbc = NULL;
+static struct os_window_struct *g_p_window = NULL;
+static struct os_poller_struct *g_p_poller = NULL;
+static struct render_struct *g_p_render = NULL;
+static struct video_struct *g_p_video = NULL;
+
+static void web_main_loop(void) {
+  /* Run CPU for 20ms worth of cycles (approx 40,000 cycles at 2MHz) */
+  /* TODO: Adjust based on actual frame time? */
+  bbc_run_slice(g_p_bbc, 40000);
+
+  /* Check for VSYNC message */
+  /* Since we are running synchronously, messages might be in the queue. */
+  /* But bbc_run_slice runs the CPU which pushes messages. */
+  /* We need to process the channel. */
+
+  /* In the threaded model, the main thread polls the channel. */
+  /* Here we can just check the channel directly. */
+
+  /* Actually, bbc_run_slice runs the CPU driver. The CPU driver calls
+   * callbacks. */
+  /* bbc_framebuffer_ready_callback sends a message. */
+
+  /* We need to process messages from the CPU. */
+  /* Since we are single threaded, we can just peek the channel or poll it. */
+  os_poller_poll(g_p_poller);
+
+  static int frame_count = 0;
+  frame_count++;
+  if ((frame_count % 60) == 0) {
+    printf("Web Loop: frame %d\n", frame_count);
+  }
+
+  if (os_poller_handle_triggered(g_p_poller, 0)) {
+    if ((frame_count % 60) == 0) {
+      printf("Web Loop: Message triggered!\n");
+    }
+    struct bbc_message message;
+    int do_full_render;
+    int do_clear_after_paint;
+    uint64_t cycles;
+    int do_ack_rendered;
+
+    // Attempt read - beware blindly assuming success if poll lied
+    bbc_client_receive_message(g_p_bbc, &message);
+
+    if (message.data[0] == k_message_exited) {
+      log_do_log(k_log_misc, k_log_info, "BBC exited");
+      emscripten_cancel_main_loop();
+      return;
+    }
+
+    if (message.data[0] == k_message_vsync) {
+      if ((frame_count % 60) == 0) {
+        printf("Web Loop: VSYNC received\n");
+      }
+      do_full_render = message.data[1];
+      do_clear_after_paint = message.data[2];
+      cycles = message.data[3];
+      (void)cycles;
+      do_ack_rendered = message.data[4];
+
+      if (do_full_render) {
+        video_render_full_frame(g_p_video);
+      }
+      render_process_full_buffer(g_p_render);
+      os_window_sync_buffer_to_screen(g_p_window);
+
+      if (do_clear_after_paint) {
+        render_clear_buffer(g_p_render);
+      }
+      if (do_ack_rendered) {
+        message.data[0] = k_message_render_done;
+        bbc_client_send_message(g_p_bbc, &message);
+      }
+    }
+  }
+
+  /* Process Input */
+  os_window_process_events(g_p_window);
+}
+#endif
+
+static void beebjit_main(void) {
   int i_args;
   size_t read_ret;
   uint8_t os_rom[k_bbc_rom_size];
   uint8_t load_rom[k_bbc_rom_size];
   uint32_t i;
   uint32_t j;
-  struct os_poller_struct* p_poller;
-  struct bbc_struct* p_bbc;
-  struct keyboard_struct* p_keyboard;
-  struct video_struct* p_video;
-  struct render_struct* p_render;
+  struct os_poller_struct *p_poller;
+  struct bbc_struct *p_bbc;
+  struct keyboard_struct *p_keyboard;
+  struct video_struct *p_video;
+  struct render_struct *p_render;
   uint32_t run_result;
-  uint32_t* p_render_buffer;
+  uint32_t *p_render_buffer;
   intptr_t handle_channel_read_ui;
   intptr_t handle_channel_write_bbc;
   intptr_t handle_channel_read_bbc;
   intptr_t handle_channel_write_ui;
-  char* p_opt_flags;
-  char* p_log_flags;
+  char *p_opt_flags;
+  char *p_log_flags;
   int mode;
 
-  const char* rom_names[k_bbc_num_roms] = { NULL };
-  int sideways_ram[k_bbc_num_roms] = { 0 };
-  const char* disc_names[2][k_max_discs_per_drive] = { { NULL } };
-  const char* p_tape_file_names[k_max_tapes] = { NULL };
+  const char *rom_names[k_bbc_num_roms] = {NULL};
+  int sideways_ram[k_bbc_num_roms] = {0};
+  const char *disc_names[2][k_max_discs_per_drive] = {{NULL}};
+  const char *p_tape_file_names[k_max_tapes] = {NULL};
 
-  struct os_window_struct* p_window = NULL;
-  struct os_sound_struct* p_sound_driver = NULL;
+  struct os_window_struct *p_window = NULL;
+  struct os_sound_struct *p_sound_driver = NULL;
   intptr_t window_handle = -1;
-  const char* os_rom_name = "roms/os12.rom";
-  const char* load_name = NULL;
-  const char* capture_name = NULL;
-  const char* replay_name = NULL;
-  const char* p_create_hfe_file = NULL;
-  const char* p_create_hfe_spec = NULL;
-  const char* p_frames_dir = ".";
-  const char* p_commands = NULL;
+  const char *os_rom_name = "roms/os12.rom";
+  const char *load_name = NULL;
+  const char *capture_name = NULL;
+  const char *replay_name = NULL;
+  const char *p_create_hfe_file = NULL;
+  const char *p_create_hfe_spec = NULL;
+  const char *p_frames_dir = ".";
+  const char *p_commands = NULL;
   int debug_flag = 0;
   int run_flag = 0;
   int print_flag = 0;
@@ -153,11 +235,11 @@ beebjit_main(void) {
   p_log_flags = util_mallocz(1);
 
   for (i_args = 1; i_args < s_argc; ++i_args) {
-    const char* arg = s_argv[i_args];
+    const char *arg = s_argv[i_args];
     int has_1 = 0;
     int has_2 = 0;
-    const char* val1 = NULL;
-    const char* val2 = NULL;
+    const char *val1 = NULL;
+    const char *val2 = NULL;
 
     if ((i_args + 1) < s_argc) {
       has_1 = 1;
@@ -169,7 +251,7 @@ beebjit_main(void) {
     }
 
     if (has_2 && !strcmp(arg, "-rom")) {
-      int32_t bank = (int32_t) util_parse_u64(val1, 1);
+      int32_t bank = (int32_t)util_parse_u64(val1, 1);
       if (bank < 0 || bank >= k_bbc_num_roms) {
         util_bail("ROM bank number out of range");
       }
@@ -181,8 +263,8 @@ beebjit_main(void) {
       i_args += 2;
     } else if (has_2 && (!strcmp(arg, "-key-remap"))) {
       if (keyboard_num_remaps < k_max_keyboard_remaps) {
-        uint8_t from = (uint8_t) util_parse_u64(val1, 0);
-        uint8_t to = (uint8_t) util_parse_u64(val2, 0);
+        uint8_t from = (uint8_t)util_parse_u64(val1, 0);
+        uint8_t to = (uint8_t)util_parse_u64(val2, 0);
         keyboard_remap_from[keyboard_num_remaps] = from;
         keyboard_remap_to[keyboard_num_remaps] = to;
         keyboard_num_remaps++;
@@ -200,8 +282,7 @@ beebjit_main(void) {
     } else if (has_1 && !strcmp(arg, "-replay")) {
       replay_name = val1;
       ++i_args;
-    } else if (has_1 && (!strcmp(arg, "-disc") ||
-                         !strcmp(arg, "-disc0") ||
+    } else if (has_1 && (!strcmp(arg, "-disc") || !strcmp(arg, "-disc0") ||
                          !strcmp(arg, "-0"))) {
       if (num_discs_0 == k_max_discs_per_drive) {
         util_bail("too many discs for drive 0");
@@ -209,8 +290,7 @@ beebjit_main(void) {
       disc_names[0][num_discs_0] = val1;
       ++num_discs_0;
       ++i_args;
-    } else if (has_1 && (!strcmp(arg, "-disc1") ||
-                         !strcmp(arg, "-1"))) {
+    } else if (has_1 && (!strcmp(arg, "-disc1") || !strcmp(arg, "-1"))) {
       if (num_discs_1 == k_max_discs_per_drive) {
         util_bail("too many discs for drive 1");
       }
@@ -225,7 +305,7 @@ beebjit_main(void) {
       ++num_tapes;
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-opt")) {
-      char* p_old_opt_flags = p_opt_flags;
+      char *p_old_opt_flags = p_opt_flags;
       p_opt_flags = util_strdup2(p_opt_flags, ",");
       util_free(p_old_opt_flags);
       p_old_opt_flags = p_opt_flags;
@@ -233,7 +313,7 @@ beebjit_main(void) {
       util_free(p_old_opt_flags);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-log")) {
-      char* p_old_log_flags = p_log_flags;
+      char *p_old_log_flags = p_log_flags;
       p_log_flags = util_strdup2(p_log_flags, ",");
       util_free(p_old_log_flags);
       p_old_log_flags = p_log_flags;
@@ -241,7 +321,7 @@ beebjit_main(void) {
       util_free(p_old_log_flags);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-pc")) {
-      pc = (uint16_t) util_parse_u64(val1, 1);
+      pc = (uint16_t)util_parse_u64(val1, 1);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-mode")) {
       if (!strcmp(val1, "jit")) {
@@ -255,7 +335,7 @@ beebjit_main(void) {
       }
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-swram")) {
-      int32_t bank = (int32_t) util_parse_u64(val1, 1);
+      int32_t bank = (int32_t)util_parse_u64(val1, 1);
       if ((bank < 0) || (bank >= k_bbc_num_roms)) {
         util_bail("RAM bank number out of range");
       }
@@ -269,19 +349,19 @@ beebjit_main(void) {
       frame_cycles = util_parse_u64(val1, 0);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-max-frames")) {
-      max_frames = (uint32_t) util_parse_u64(val1, 0);
+      max_frames = (uint32_t)util_parse_u64(val1, 0);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-frames-dir")) {
       p_frames_dir = val1;
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-expect")) {
-      expect = (uint32_t) util_parse_u64(val1, 1);
+      expect = (uint32_t)util_parse_u64(val1, 1);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-log-file")) {
       log_set_log_filename(val1);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-keyboard-links")) {
-      keyboard_links = (uint32_t) util_parse_u64(val1, 1);
+      keyboard_links = (uint32_t)util_parse_u64(val1, 1);
       ++i_args;
     } else if (has_1 && !strcmp(arg, "-commands")) {
       p_commands = val1;
@@ -333,21 +413,15 @@ beebjit_main(void) {
       is_exit_on_max_frames_flag = 1;
     } else if (!strcmp(arg, "-master")) {
       is_master_flag = 1;
-      config_apply_master_128_mos320(&os_rom_name,
-                                     &rom_names[0],
-                                     &sideways_ram[0],
-                                     &wd_1770_type);
+      config_apply_master_128_mos320(&os_rom_name, &rom_names[0],
+                                     &sideways_ram[0], &wd_1770_type);
     } else if (!strcmp(arg, "-mos35")) {
       is_master_flag = 1;
-      config_apply_master_128_mos350(&os_rom_name,
-                                     &rom_names[0],
-                                     &sideways_ram[0],
-                                     &wd_1770_type);
+      config_apply_master_128_mos350(&os_rom_name, &rom_names[0],
+                                     &sideways_ram[0], &wd_1770_type);
     } else if (!strcmp(arg, "-compact")) {
       is_master_flag = 1;
-      config_apply_master_compact(&os_rom_name,
-                                  &rom_names[0],
-                                  &sideways_ram[0],
+      config_apply_master_compact(&os_rom_name, &rom_names[0], &sideways_ram[0],
                                   &wd_1770_type);
     } else if (!strcmp(arg, "-test-map")) {
       test_map_flag = 1;
@@ -355,58 +429,64 @@ beebjit_main(void) {
       log_set_do_log_to_stdout(0);
     } else if (!strcmp(arg, "-nula")) {
       nula_flag = 1;
-    } else if (!strcmp(arg, "-version") ||
-               !strcmp(arg, "-v")) {
-      (void) printf("beebjit "BEEBJIT_VERSION"\n");
+    } else if (!strcmp(arg, "-version") || !strcmp(arg, "-v")) {
+      (void)printf("beebjit " BEEBJIT_VERSION "\n");
       exit(0);
-    } else if (!strcmp(arg, "-help") ||
-               !strcmp(arg, "--help") ||
+    } else if (!strcmp(arg, "-help") || !strcmp(arg, "--help") ||
                !strcmp(arg, "-h")) {
-      (void) printf(
-"The most common command line flags follow. See EXAMPLES or -more for more.\n"
-"-0 -disc -disc0 <f>: load disc image file <f> into drive 0/2.\n"
-"-1 -disc1       <f>: load disc image file <f> into drive 1/3.\n"
-"-autoboot          : do a shift+break boot at startup.\n"
-"-writeable         : discs are not write protected (by default they are).\n"
-"-mutable           : disc image changes are written back to host image file.\n"
-"-tape           <f>: load tape image file <f>.\n"
-"-fasttape          : emulate fast when the tape motor is on.\n"
-"-swram        <hex>: specified ROM bank is sideways RAM.\n"
-"-rom      <hex> <f>: load ROM file <f> into specified ROM bank.\n"
-"-debug             : enable 6502 debugger and start in debugger.\n"
-"-run               : if -debug, run instead of starting in debugger.\n"
-"-print             : if -debug, print every instruction run.\n"
-"-mode              : CPU emulation driver: jit,interp,inturbo (default jit).\n"
-"-fast              : run CPU as fast as host can; lowers accuracy.\n"
-"-accurate          : run accurately; only does anything with -fast.\n"
-"-log-file       <f>: log to file <f> as well as stdout.\n"
-"-1770              : emulate a 1770 instead of an 8271 floppy controller.\n"
-"-master            : set up a Master 128 with MOS 3.20.\n"
-"-mos35             : set up a Master 128 with MOS 3.50.\n"
-"-compact           : set up a BBC Master Compact.\n"
-"-help              : show this help text.\n"
-"-more              : show more, less common options.\n"
-"");
+      (void)printf(
+          "The most common command line flags follow. See EXAMPLES or -more "
+          "for more.\n"
+          "-0 -disc -disc0 <f>: load disc image file <f> into drive 0/2.\n"
+          "-1 -disc1       <f>: load disc image file <f> into drive 1/3.\n"
+          "-autoboot          : do a shift+break boot at startup.\n"
+          "-writeable         : discs are not write protected (by default they "
+          "are).\n"
+          "-mutable           : disc image changes are written back to host "
+          "image file.\n"
+          "-tape           <f>: load tape image file <f>.\n"
+          "-fasttape          : emulate fast when the tape motor is on.\n"
+          "-swram        <hex>: specified ROM bank is sideways RAM.\n"
+          "-rom      <hex> <f>: load ROM file <f> into specified ROM bank.\n"
+          "-debug             : enable 6502 debugger and start in debugger.\n"
+          "-run               : if -debug, run instead of starting in "
+          "debugger.\n"
+          "-print             : if -debug, print every instruction run.\n"
+          "-mode              : CPU emulation driver: jit,interp,inturbo "
+          "(default jit).\n"
+          "-fast              : run CPU as fast as host can; lowers accuracy.\n"
+          "-accurate          : run accurately; only does anything with "
+          "-fast.\n"
+          "-log-file       <f>: log to file <f> as well as stdout.\n"
+          "-1770              : emulate a 1770 instead of an 8271 floppy "
+          "controller.\n"
+          "-master            : set up a Master 128 with MOS 3.20.\n"
+          "-mos35             : set up a Master 128 with MOS 3.50.\n"
+          "-compact           : set up a BBC Master Compact.\n"
+          "-help              : show this help text.\n"
+          "-more              : show more, less common options.\n"
+          "");
       exit(0);
     } else if (!strcmp(arg, "-more")) {
-      (void) printf(
-"-frame-cycles   <c>: start saving frame images after <c> cycles.\n"
-"-max-frames     <m>: max frame images to save, default 1.\n"
-"-exit-on-max-frames: exit the process once max-frames is hit.\n"
-"-frames-dir     <d>: directory for frame files, default '.'.\n"
-"-watford           : for a model B with a 1770, load Watford DDFS ROM.\n"
-"-opus              : for a model B with a 1770, load Opus DDOS ROM.\n"
-"-dfs12             : for a model B with an 8271, load newer DFS v1.2 ROM.\n"
-"-extended-roms     : disable ROM slot aliasing.\n"
-"-key-remap  <f> <t>: remap physical key from / to. See EXAMPLES.\n"
-"-nula              : use a VideoNuLA (early support).\n"
-"");
+      (void)printf(
+          "-frame-cycles   <c>: start saving frame images after <c> cycles.\n"
+          "-max-frames     <m>: max frame images to save, default 1.\n"
+          "-exit-on-max-frames: exit the process once max-frames is hit.\n"
+          "-frames-dir     <d>: directory for frame files, default '.'.\n"
+          "-watford           : for a model B with a 1770, load Watford DDFS "
+          "ROM.\n"
+          "-opus              : for a model B with a 1770, load Opus DDOS "
+          "ROM.\n"
+          "-dfs12             : for a model B with an 8271, load newer DFS "
+          "v1.2 ROM.\n"
+          "-extended-roms     : disable ROM slot aliasing.\n"
+          "-key-remap  <f> <t>: remap physical key from / to. See EXAMPLES.\n"
+          "-nula              : use a VideoNuLA (early support).\n"
+          "");
       exit(0);
     } else {
-      log_do_log(k_log_misc,
-                 k_log_warning,
-                 "unknown command line option or missing argument: %s",
-                 arg);
+      log_do_log(k_log_misc, k_log_warning,
+                 "unknown command line option or missing argument: %s", arg);
     }
   }
 
@@ -415,16 +495,14 @@ beebjit_main(void) {
   }
 
   if (util_has_option(p_log_flags, "os:addrs")) {
-    log_do_log(k_log_misc,
-               k_log_info,
-               "binary 0x%"PRIx64" stack 0x%"PRIx64" heap 0x%"PRIx64,
-               (uint64_t) beebjit_main,
-               (uint64_t) &i_args,
-               (uint64_t) p_opt_flags);
+    log_do_log(k_log_misc, k_log_info,
+               "binary 0x%" PRIx64 " stack 0x%" PRIx64 " heap 0x%" PRIx64,
+               (uint64_t)beebjit_main, (uint64_t)&i_args,
+               (uint64_t)p_opt_flags);
   }
 
-  (void) memset(os_rom, '\0', k_bbc_rom_size);
-  (void) memset(load_rom, '\0', k_bbc_rom_size);
+  (void)memset(os_rom, '\0', k_bbc_rom_size);
+  (void)memset(load_rom, '\0', k_bbc_rom_size);
 
   read_ret = util_file_read_fully(os_rom_name, os_rom, k_bbc_rom_size);
   if (read_ret != k_bbc_rom_size) {
@@ -462,20 +540,10 @@ beebjit_main(void) {
     os_time_setup_hi_res();
   }
 
-  p_bbc = bbc_create(mode,
-                     is_master_flag,
-                     has_sideways_ram,
-                     os_rom,
-                     wd_1770_type,
-                     debug_flag,
-                     run_flag,
-                     print_flag,
-                     fast_flag,
-                     accurate_flag,
-                     fasttape_flag,
-                     test_map_flag,
-                     p_opt_flags,
-                     p_log_flags);
+  p_bbc =
+      bbc_create(mode, is_master_flag, has_sideways_ram, os_rom, wd_1770_type,
+                 debug_flag, run_flag, print_flag, fast_flag, accurate_flag,
+                 fasttape_flag, test_map_flag, p_opt_flags, p_log_flags);
   if (p_bbc == NULL) {
     util_bail("bbc_create failed");
   }
@@ -500,11 +568,11 @@ beebjit_main(void) {
     rom_names[k_bbc_default_basic_rom_slot] = "roms/basic.rom";
   }
   if ((wd_1770_type > 0) && opus_flag) {
-    struct wd_fdc_struct* p_wd_fdc = bbc_get_wd_fdc(p_bbc);
+    struct wd_fdc_struct *p_wd_fdc = bbc_get_wd_fdc(p_bbc);
     wd_fdc_set_is_opus(p_wd_fdc, 1);
   }
   if (!no_dfs_flag && (rom_names[k_bbc_default_dfs_rom_slot] == NULL)) {
-    const char* p_dfs_rom_name;
+    const char *p_dfs_rom_name;
     if (wd_1770_type > 0) {
       if (watford_flag) {
         p_dfs_rom_name = "roms/WDDFS154T";
@@ -532,19 +600,13 @@ beebjit_main(void) {
   /* Load the discs into the drive! */
   for (i = 0; i <= 1; ++i) {
     for (j = 0; j < k_max_discs_per_drive; ++j) {
-      const char* p_filename = disc_names[i][j];
+      const char *p_filename = disc_names[i][j];
 
       if (p_filename == NULL) {
         continue;
       }
-      bbc_add_disc(p_bbc,
-                   p_filename,
-                   i,
-                   disc_writeable_flag,
-                   disc_mutable_flag,
-                   convert_hfe_flag,
-                   convert_ssd_flag,
-                   convert_adl_flag);
+      bbc_add_disc(p_bbc, p_filename, i, disc_writeable_flag, disc_mutable_flag,
+                   convert_hfe_flag, convert_ssd_flag, convert_adl_flag);
     }
   }
   if (p_create_hfe_file) {
@@ -560,7 +622,7 @@ beebjit_main(void) {
 
   /* Load the tapes! */
   for (i = 0; i < k_max_tapes; ++i) {
-    const char* p_file_name = p_tape_file_names[i];
+    const char *p_file_name = p_tape_file_names[i];
     if (p_file_name != NULL) {
       bbc_add_tape(p_bbc, p_file_name);
     }
@@ -615,10 +677,10 @@ beebjit_main(void) {
   }
 
   for (i = 0; i < k_bbc_num_roms; ++i) {
-    const char* p_rom_name = rom_names[i];
+    const char *p_rom_name = rom_names[i];
     if (p_rom_name != NULL) {
-      (void) memset(load_rom, '\0', k_bbc_rom_size);
-      (void) util_file_read_fully(p_rom_name, load_rom, k_bbc_rom_size);
+      (void)memset(load_rom, '\0', k_bbc_rom_size);
+      (void)util_file_read_fully(p_rom_name, load_rom, k_bbc_rom_size);
       bbc_load_rom(p_bbc, i, load_rom);
     }
     if (sideways_ram[i]) {
@@ -631,7 +693,7 @@ beebjit_main(void) {
     keyboard_set_capture_file_name(p_keyboard, capture_name);
   }
   if (replay_name) {
-    const char* p_version;
+    const char *p_version;
     keyboard_set_replay_file_name(p_keyboard, replay_name);
     p_version = keyboard_get_replay_version(p_keyboard);
     if (p_version[0] == '\0') {
@@ -644,8 +706,7 @@ beebjit_main(void) {
     keyboard_set_links(p_keyboard, keyboard_links);
   }
   for (i = 0; i < keyboard_num_remaps; i++) {
-    keyboard_add_remap(p_keyboard,
-                       keyboard_remap_from[i],
+    keyboard_add_remap(p_keyboard, keyboard_remap_from[i],
                        keyboard_remap_to[i]);
   }
 
@@ -654,32 +715,30 @@ beebjit_main(void) {
     util_bail("os_poller_create failed");
   }
 
+#ifndef __EMSCRIPTEN__
   if (!headless_flag && !util_has_option(p_opt_flags, "sound:off")) {
     int ret;
-    char* p_device_name = NULL;
+    char *p_device_name = NULL;
     uint32_t sound_sample_rate = os_sound_get_default_sample_rate();
     uint32_t sound_buffer_size = os_sound_get_default_buffer_size();
     uint32_t num_periods = os_sound_get_default_num_periods();
-    (void) util_get_u32_option(&sound_sample_rate, p_opt_flags, "sound:rate=");
-    (void) util_get_u32_option(&sound_buffer_size,
-                               p_opt_flags,
-                               "sound:buffer=");
-    (void) util_get_u32_option(&num_periods, p_opt_flags, "sound:periods=");
-    (void) util_get_str_option(&p_device_name, p_opt_flags, "sound:dev=");
+    (void)util_get_u32_option(&sound_sample_rate, p_opt_flags, "sound:rate=");
+    (void)util_get_u32_option(&sound_buffer_size, p_opt_flags, "sound:buffer=");
+    (void)util_get_u32_option(&num_periods, p_opt_flags, "sound:periods=");
+    (void)util_get_str_option(&p_device_name, p_opt_flags, "sound:dev=");
 
-    p_sound_driver = os_sound_create(p_device_name,
-                                     sound_sample_rate,
-                                     sound_buffer_size,
-                                     num_periods);
+    p_sound_driver = os_sound_create(p_device_name, sound_sample_rate,
+                                     sound_buffer_size, num_periods);
     util_free(p_device_name);
     ret = os_sound_init(p_sound_driver);
     if (ret == 0) {
       sound_set_driver(bbc_get_sound(p_bbc), p_sound_driver);
     }
   }
+#endif
 
   if (terminal_flag) {
-    struct serial_ula_struct* p_serial_ula = bbc_get_serial_ula(p_bbc);
+    struct serial_ula_struct *p_serial_ula = bbc_get_serial_ula(p_bbc);
     intptr_t stdin_handle = os_terminal_get_stdin_handle();
     intptr_t stdout_handle = os_terminal_get_stdout_handle();
 
@@ -688,16 +747,33 @@ beebjit_main(void) {
     serial_ula_set_io_handles(p_serial_ula, stdin_handle, stdout_handle);
   }
 
-  os_channel_get_handles(&handle_channel_read_ui,
-                         &handle_channel_write_bbc,
-                         &handle_channel_read_bbc,
-                         &handle_channel_write_ui);
-  bbc_set_channel_handles(p_bbc,
-                          handle_channel_read_bbc,
-                          handle_channel_write_bbc,
-                          handle_channel_read_ui,
+  os_channel_get_handles(&handle_channel_read_ui, &handle_channel_write_bbc,
+                         &handle_channel_read_bbc, &handle_channel_write_ui);
+  bbc_set_channel_handles(p_bbc, handle_channel_read_bbc,
+                          handle_channel_write_bbc, handle_channel_read_ui,
                           handle_channel_write_ui);
 
+  /* ... existing code ... */
+
+#ifdef __EMSCRIPTEN__
+  p_video = bbc_get_video(p_bbc);
+  g_p_bbc = p_bbc;
+  g_p_window = p_window;
+  g_p_poller = p_poller;
+  g_p_render = p_render;
+  g_p_video = p_video;
+
+  (void)window_handle;
+  (void)p_frames_dir;
+  (void)window_open;
+  (void)save_frame_count;
+  (void)max_frames;
+  (void)is_exit_on_max_frames_flag;
+
+  os_poller_add_handle(p_poller, handle_channel_read_ui);
+
+  emscripten_set_main_loop(web_main_loop, 0, 1);
+#else
   bbc_run_async(p_bbc);
 
   os_poller_add_handle(p_poller, handle_channel_read_ui);
@@ -733,8 +809,7 @@ beebjit_main(void) {
       do_ack_rendered = message.data[4];
 
       save_frame = 0;
-      if ((frame_cycles > 0) &&
-          (cycles >= frame_cycles) &&
+      if ((frame_cycles > 0) && (cycles >= frame_cycles) &&
           (save_frame_count < max_frames)) {
         save_frame = 1;
       }
@@ -765,19 +840,19 @@ beebjit_main(void) {
     if (window_open && os_poller_handle_triggered(p_poller, 1)) {
       os_window_process_events(p_window);
       if (os_window_is_closed(p_window)) {
-        struct cpu_driver* p_cpu_driver = bbc_get_cpu_driver(p_bbc);
+        struct cpu_driver *p_cpu_driver = bbc_get_cpu_driver(p_bbc);
         log_do_log(k_log_misc, k_log_info, "OS window closed");
         window_open = 0;
         if (!(p_cpu_driver->p_funcs->get_flags(p_cpu_driver) &
               k_cpu_flag_exited)) {
-          p_cpu_driver->p_funcs->apply_flags(p_cpu_driver,
-                                             k_cpu_flag_exited,
+          p_cpu_driver->p_funcs->apply_flags(p_cpu_driver, k_cpu_flag_exited,
                                              0);
           p_cpu_driver->p_funcs->set_exit_value(p_cpu_driver, 0xFFFFFFFF);
         }
       }
     }
   }
+#endif
 
   run_result = bbc_get_run_result(p_bbc);
   if (expect) {
@@ -792,10 +867,8 @@ beebjit_main(void) {
   }
   bbc_destroy(p_bbc);
 
-  os_channel_free_handles(handle_channel_read_ui,
-                          handle_channel_write_bbc,
-                          handle_channel_read_bbc,
-                          handle_channel_write_ui);
+  os_channel_free_handles(handle_channel_read_ui, handle_channel_write_bbc,
+                          handle_channel_read_bbc, handle_channel_write_ui);
 
   if (p_sound_driver != NULL) {
     os_sound_destroy(p_sound_driver);
@@ -807,8 +880,7 @@ beebjit_main(void) {
   exit(0);
 }
 
-int
-main(int argc, const char* argv[]) {
+int main(int argc, const char *argv[]) {
   s_argc = argc;
   s_argv = argv;
   /* The beebjit_main function calls exit() and should not return.

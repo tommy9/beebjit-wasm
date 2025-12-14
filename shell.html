@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en-us">
+
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <title>BeebJIT Web</title>
+  <style>
+    body {
+      font-family: arial;
+      margin: 0;
+      padding: none;
+      background-color: #222;
+      color: #eee;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      height: 100vh;
+    }
+
+    #canvas {
+      border: 0px none;
+      background-color: black;
+      image-rendering: pixelated;
+      max-width: 100%;
+      max-height: 80vh;
+      aspect-ratio: 4/3;
+    }
+
+    #status {
+      margin-top: 10px;
+      font-weight: bold;
+      color: rgb(120, 120, 120);
+    }
+
+    #output {
+      width: 100%;
+      height: 150px;
+      margin: 0 auto;
+      margin-top: 10px;
+      border-left: 0px;
+      border-right: 0px;
+      padding-left: 0px;
+      padding-right: 0px;
+      display: block;
+      background-color: black;
+      color: white;
+      font-family: 'Lucida Console', Monaco, monospace;
+      outline: none;
+    }
+  </style>
+</head>
+
+<body>
+  <h1>BeebJIT Web</h1>
+  <div id="status">Downloading...</div>
+  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+  <textarea id="output" rows="8"></textarea>
+
+  <script type='text/javascript'>
+    var statusElement = document.getElementById('status');
+    var Module = {
+      print: (function () {
+        var element = document.getElementById('output');
+        if (element) element.value = ''; // clear browser cache
+        return function (text) {
+          if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
+          console.log(text);
+          if (element) {
+            element.value += text + "\n";
+            element.scrollTop = element.scrollHeight; // focus on bottom
+          }
+        };
+      })(),
+      printErr: function (text) {
+        if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
+        console.error(text);
+      },
+      canvas: (function () {
+        var canvas = document.getElementById('canvas');
+        canvas.addEventListener("webglcontextlost", function (e) { alert('WebGL context lost. You will need to reload the page.'); e.preventDefault(); }, false);
+        return canvas;
+      })(),
+      setStatus: function (text) {
+        if (!Module.setStatus.last) Module.setStatus.last = { time: Date.now(), text: '' };
+        if (text === Module.setStatus.text) return;
+        var m = text.match(/([^(]+)\((\d+(\.\d+)?)\/(\d+)\)/);
+        var now = Date.now();
+        if (m && now - Module.setStatus.last.time < 30) return; // if this is a progress update, skip it if too soon
+        Module.setStatus.last.time = now;
+        Module.setStatus.text = text;
+        if (m) {
+          text = m[1];
+        }
+        statusElement.innerHTML = text;
+      },
+      totalDependencies: 0,
+      monitorRunDependencies: function (left) {
+        this.totalDependencies = Math.max(this.totalDependencies, left);
+        Module.setStatus(left ? 'Preparing... (' + (this.totalDependencies - left) + '/' + this.totalDependencies + ')' : 'All downloads complete.');
+      }
+    };
+
+    // Parse URL arguments
+    // Example: ?args=-0+test/demos/RallyX.ssd+-log+disc:fingerprint
+    // Or simply: ?-0&test/demos/RallyX.ssd&-log&disc:fingerprint
+    var query = window.location.search.substring(1);
+    if (query) {
+      // Decode URI components and split by '&' or just use the whole string if needed
+      // A simple approach is to split by '&' which allows passing multiple args
+      var args = query.split('&').map(decodeURIComponent);
+      // If the user used the ?args= format, handle that
+      if (args.length === 1 && args[0].startsWith('args=')) {
+        args = args[0].substring(5).split('+').map(decodeURIComponent);
+      }
+      Module.arguments = args;
+      console.log("Command line arguments:", Module.arguments);
+    }
+    Module.setStatus('Downloading...');
+    window.onerror = function (event) {
+      Module.setStatus('Exception thrown, see JavaScript console');
+      Module.setStatus = function (text) {
+        if (text) Module.printErr('[post-exception status] ' + text);
+      };
+    };
+  </script>
+  <script async type="text/javascript" src="beebjit.js"></script>
+</body>
+
+</html>
