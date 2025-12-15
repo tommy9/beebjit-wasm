@@ -718,7 +718,6 @@ static void beebjit_main(void) {
     util_bail("os_poller_create failed");
   }
 
-#ifndef __EMSCRIPTEN__
   if (!headless_flag && !util_has_option(p_opt_flags, "sound:off")) {
     int ret;
     char *p_device_name = NULL;
@@ -738,6 +737,8 @@ static void beebjit_main(void) {
       sound_set_driver(bbc_get_sound(p_bbc), p_sound_driver);
     }
   }
+
+#ifndef __EMSCRIPTEN__
 #endif
 
   if (terminal_flag) {

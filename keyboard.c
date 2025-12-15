@@ -13,7 +13,7 @@
 #include <inttypes.h>
 #include <string.h>
 
-static const char* k_capture_header = "beebjit-capture";
+static const char *k_capture_header = "beebjit-capture";
 
 enum {
   k_keyboard_state_flag_down = 1,
@@ -40,24 +40,24 @@ struct keyboard_state {
 };
 
 struct keyboard_struct {
-  struct timing_struct* p_timing;
-  void (*p_virtual_updated_callback)(void* p);
-  void* p_virtual_updated_callback_object;
-  void (*p_set_fast_mode_callback)(void* p, int fast);
-  void* p_set_fast_mode_callback_object;
+  struct timing_struct *p_timing;
+  void (*p_virtual_updated_callback)(void *p);
+  void *p_virtual_updated_callback_object;
+  void (*p_set_fast_mode_callback)(void *p, int fast);
+  void *p_set_fast_mode_callback_object;
 
   /* The OS thread populates the queue of physical key events and the BBC thread
    * empties it from time to time.
    */
-  struct os_lock_struct* p_lock;
+  struct os_lock_struct *p_lock;
   uint8_t queue_key[k_keyboard_queue_size];
   uint8_t queue_isdown[k_keyboard_queue_size];
   uint32_t queue_pos;
 
-  struct util_file* p_capture_file;
-  struct util_file* p_replay_file;
-  char* p_capture_file_name;
-  char* p_replay_file_name;
+  struct util_file *p_capture_file;
+  struct util_file *p_replay_file;
+  char *p_capture_file_name;
+  char *p_replay_file_name;
   uint32_t replay_timer_id;
   uint32_t rewind_timer_id;
 
@@ -66,17 +66,17 @@ struct keyboard_struct {
   uint8_t replay_next_isdown[k_keyboard_queue_size];
   char replay_version[k_capture_version_len];
 
-  struct keyboard_state* p_virtual_keyboard;
-  struct keyboard_state* p_physical_keyboard;
-  struct keyboard_state* p_active;
+  struct keyboard_state *p_virtual_keyboard;
+  struct keyboard_state *p_physical_keyboard;
+  struct keyboard_state *p_active;
   uint8_t keyboard_links;
   uint8_t remap[256];
 
   int log_replay;
 };
 
-static void
-keyboard_bbc_key_to_rowcol(uint8_t key, int32_t* p_row, int32_t* p_col) {
+static void keyboard_bbc_key_to_rowcol(uint8_t key, int32_t *p_row,
+                                       int32_t *p_col) {
   int32_t row = -1;
   int32_t col = -1;
   switch (key) {
@@ -377,13 +377,12 @@ keyboard_bbc_key_to_rowcol(uint8_t key, int32_t* p_row, int32_t* p_col) {
   *p_col = col;
 }
 
-static int
-keyboard_is_key_state_down(struct keyboard_state* p_state, uint8_t key) {
+static int keyboard_is_key_state_down(struct keyboard_state *p_state,
+                                      uint8_t key) {
   return !!(p_state->key_state[key] & k_keyboard_state_flag_down);
 }
 
-static void
-keyboard_key_pressed(struct keyboard_state* p_state, uint8_t key) {
+static void keyboard_key_pressed(struct keyboard_state *p_state, uint8_t key) {
   int32_t row;
   int32_t col;
 
@@ -425,17 +424,15 @@ keyboard_key_pressed(struct keyboard_state* p_state, uint8_t key) {
   p_state->bbc_keys_count++;
 }
 
-static void
-keyboard_key_released(struct keyboard_state* p_state, uint8_t key) {
+static void keyboard_key_released(struct keyboard_state *p_state, uint8_t key) {
   int32_t row;
   int32_t col;
   int was_pressed;
 
   p_state->key_state[key] &= ~(k_keyboard_state_flag_down |
                                k_keyboard_state_flag_pressed_not_released);
-  p_state->alt_key_state[key] &=
-      ~(k_keyboard_state_flag_down |
-        k_keyboard_state_flag_pressed_not_released);
+  p_state->alt_key_state[key] &= ~(k_keyboard_state_flag_down |
+                                   k_keyboard_state_flag_pressed_not_released);
 
   keyboard_bbc_key_to_rowcol(key, &row, &col);
   if ((row < 0) || (col < 0)) {
@@ -460,40 +457,29 @@ keyboard_key_released(struct keyboard_state* p_state, uint8_t key) {
   p_state->bbc_keys_count--;
 }
 
-static void
-keyboard_log_keys(struct keyboard_struct* p_keyboard,
-                  const char* p_key_type,
-                  uint8_t num_keys,
-                  uint8_t* p_keys,
-                  uint8_t* p_is_downs) {
+static void keyboard_log_keys(struct keyboard_struct *p_keyboard,
+                              const char *p_key_type, uint8_t num_keys,
+                              uint8_t *p_keys, uint8_t *p_is_downs) {
   uint32_t i;
 
   uint64_t timer_ticks = timing_get_total_timer_ticks(p_keyboard->p_timing);
 
   for (i = 0; i < num_keys; ++i) {
-    const char* p_updown = "up";
+    const char *p_updown = "up";
     if (p_is_downs[i]) {
       p_updown = "down";
     }
-    log_do_log(k_log_keyboard,
-               k_log_info,
-               "%s key %"PRIu8" %s at %"PRIu64,
-               p_key_type,
-               p_keys[i],
-               p_updown,
-               timer_ticks);
+    log_do_log(k_log_keyboard, k_log_info, "%s key %" PRIu8 " %s at %" PRIu64,
+               p_key_type, p_keys[i], p_updown, timer_ticks);
   }
 }
 
-static void
-keyboard_capture_keys(struct keyboard_struct* p_keyboard,
-                      int is_replay,
-                      uint8_t num_keys,
-                      uint8_t* p_keys,
-                      uint8_t* p_is_downs) {
+static void keyboard_capture_keys(struct keyboard_struct *p_keyboard,
+                                  int is_replay, uint8_t num_keys,
+                                  uint8_t *p_keys, uint8_t *p_is_downs) {
   uint64_t time;
-  struct util_file* p_capture_file = p_keyboard->p_capture_file;
-  struct util_file* p_replay_file = p_keyboard->p_replay_file;
+  struct util_file *p_capture_file = p_keyboard->p_capture_file;
+  struct util_file *p_replay_file = p_keyboard->p_replay_file;
 
   assert(num_keys > 0);
 
@@ -522,15 +508,14 @@ keyboard_capture_keys(struct keyboard_struct* p_keyboard,
   }
 }
 
-static void
-keyboard_read_replay_frame(struct keyboard_struct* p_keyboard) {
+static void keyboard_read_replay_frame(struct keyboard_struct *p_keyboard) {
   uint64_t ret;
   uint64_t replay_next_time;
   uint64_t delta_time;
   uint8_t num_keys;
 
-  struct util_file* p_file = p_keyboard->p_replay_file;
-  struct timing_struct* p_timing = p_keyboard->p_timing;
+  struct util_file *p_file = p_keyboard->p_replay_file;
+  struct timing_struct *p_timing = p_keyboard->p_timing;
   uint32_t replay_timer_id = p_keyboard->replay_timer_id;
   uint64_t time = timing_get_total_timer_ticks(p_timing);
   assert(p_file != NULL);
@@ -549,7 +534,7 @@ keyboard_read_replay_frame(struct keyboard_struct* p_keyboard) {
   if (num_keys == 0) {
     util_bail("corrupt replay file, zero keys");
   }
-  if ((int64_t) replay_next_time < 0) {
+  if ((int64_t)replay_next_time < 0) {
     util_bail("corrupt replay file, negative time");
   }
   if (replay_next_time < time) {
@@ -566,23 +551,21 @@ keyboard_read_replay_frame(struct keyboard_struct* p_keyboard) {
 
   assert(timing_get_timer_value(p_timing, replay_timer_id) == 0);
   delta_time = (replay_next_time - time);
-  (void) timing_set_timer_value(p_timing, replay_timer_id, delta_time);
+  (void)timing_set_timer_value(p_timing, replay_timer_id, delta_time);
 }
 
-static void
-keyboard_virtual_updated(struct keyboard_struct* p_keyboard) {
+static void keyboard_virtual_updated(struct keyboard_struct *p_keyboard) {
   if (p_keyboard->p_virtual_updated_callback != NULL) {
     p_keyboard->p_virtual_updated_callback(
         p_keyboard->p_virtual_updated_callback_object);
   }
 }
 
-static void
-keyboard_replay_timer_tick(void* p) {
+static void keyboard_replay_timer_tick(void *p) {
   uint8_t i;
 
-  struct keyboard_struct* p_keyboard = (struct keyboard_struct*) p;
-  struct keyboard_state* p_state = p_keyboard->p_virtual_keyboard;
+  struct keyboard_struct *p_keyboard = (struct keyboard_struct *)p;
+  struct keyboard_state *p_state = p_keyboard->p_virtual_keyboard;
   uint8_t num_keys = p_keyboard->replay_next_num_keys;
 
   assert(p_keyboard->p_replay_file != NULL);
@@ -604,18 +587,14 @@ keyboard_replay_timer_tick(void* p) {
   }
 
   if (p_keyboard->log_replay) {
-    keyboard_log_keys(p_keyboard,
-                      "replay",
-                      num_keys,
+    keyboard_log_keys(p_keyboard, "replay", num_keys,
                       &p_keyboard->replay_next_keys[0],
                       &p_keyboard->replay_next_isdown[0]);
   }
 
   keyboard_virtual_updated(p_keyboard);
 
-  keyboard_capture_keys(p_keyboard,
-                        1,
-                        num_keys,
+  keyboard_capture_keys(p_keyboard, 1, num_keys,
                         &p_keyboard->replay_next_keys[0],
                         &p_keyboard->replay_next_isdown[0]);
 
@@ -624,7 +603,7 @@ keyboard_replay_timer_tick(void* p) {
 }
 
 static void
-keyboard_flip_virtual_to_physical(struct keyboard_struct* p_keyboard) {
+keyboard_flip_virtual_to_physical(struct keyboard_struct *p_keyboard) {
   /* This little dance is because when a replay is ending, we can't just drop
    * to the physical keyboard as this can cause keyboard state discontinuities.
    * For example, if rewinding to a time where a key was pressed (virtually),
@@ -635,21 +614,19 @@ keyboard_flip_virtual_to_physical(struct keyboard_struct* p_keyboard) {
    * keyboard state into the physical keyboard state. This leads to stuck-down
    * keys but you just press them again.
    */
-  struct keyboard_state* p_temp = p_keyboard->p_virtual_keyboard;
+  struct keyboard_state *p_temp = p_keyboard->p_virtual_keyboard;
   p_keyboard->p_virtual_keyboard = p_keyboard->p_physical_keyboard;
   p_keyboard->p_physical_keyboard = p_temp;
 
   p_keyboard->p_active = p_keyboard->p_physical_keyboard;
 
-  (void) memset(p_keyboard->p_virtual_keyboard,
-                '\0',
-                sizeof(struct keyboard_state));
+  (void)memset(p_keyboard->p_virtual_keyboard, '\0',
+               sizeof(struct keyboard_state));
 }
 
-static void
-keyboard_rewind_timer_fired(void* p) {
-  struct keyboard_struct* p_keyboard = (struct keyboard_struct*) p;
-  struct timing_struct* p_timing = p_keyboard->p_timing;
+static void keyboard_rewind_timer_fired(void *p) {
+  struct keyboard_struct *p_keyboard = (struct keyboard_struct *)p;
+  struct timing_struct *p_timing = p_keyboard->p_timing;
 
   if (keyboard_is_capturing(p_keyboard)) {
     if (timing_timer_is_running(p_timing, p_keyboard->replay_timer_id)) {
@@ -658,7 +635,7 @@ keyboard_rewind_timer_fired(void* p) {
     keyboard_flip_virtual_to_physical(p_keyboard);
   }
 
-  (void) timing_stop_timer(p_timing, p_keyboard->rewind_timer_id);
+  (void)timing_stop_timer(p_timing, p_keyboard->rewind_timer_id);
 
   if (p_keyboard->p_set_fast_mode_callback) {
     p_keyboard->p_set_fast_mode_callback(
@@ -666,10 +643,10 @@ keyboard_rewind_timer_fired(void* p) {
   }
 }
 
-struct keyboard_struct*
-keyboard_create(struct timing_struct* p_timing, struct bbc_options* p_options) {
+struct keyboard_struct *keyboard_create(struct timing_struct *p_timing,
+                                        struct bbc_options *p_options) {
   uint32_t i;
-  struct keyboard_struct* p_keyboard =
+  struct keyboard_struct *p_keyboard =
       util_mallocz(sizeof(struct keyboard_struct));
 
   p_keyboard->p_physical_keyboard = util_mallocz(sizeof(struct keyboard_state));
@@ -682,29 +659,22 @@ keyboard_create(struct timing_struct* p_timing, struct bbc_options* p_options) {
   p_keyboard->p_replay_file = NULL;
   p_keyboard->p_active = p_keyboard->p_physical_keyboard;
 
-  p_keyboard->replay_timer_id =
-      timing_register_timer(p_timing,
-                            "keyboard_replay",
-                            keyboard_replay_timer_tick,
-                            p_keyboard);
-  p_keyboard->rewind_timer_id =
-      timing_register_timer(p_timing,
-                            "keyboard_rewind",
-                            keyboard_rewind_timer_fired,
-                            p_keyboard);
+  p_keyboard->replay_timer_id = timing_register_timer(
+      p_timing, "keyboard_replay", keyboard_replay_timer_tick, p_keyboard);
+  p_keyboard->rewind_timer_id = timing_register_timer(
+      p_timing, "keyboard_rewind", keyboard_rewind_timer_fired, p_keyboard);
 
   for (i = 0; i < sizeof(p_keyboard->remap); ++i) {
     p_keyboard->remap[i] = i;
   }
 
-  p_keyboard->log_replay = util_has_option(p_options->p_log_flags,
-                                           "keyboard:replay");
+  p_keyboard->log_replay =
+      util_has_option(p_options->p_log_flags, "keyboard:replay");
 
   return p_keyboard;
 }
 
-void
-keyboard_destroy(struct keyboard_struct* p_keyboard) {
+void keyboard_destroy(struct keyboard_struct *p_keyboard) {
   if (p_keyboard->p_capture_file != NULL) {
     util_file_close(p_keyboard->p_capture_file);
   }
@@ -723,39 +693,33 @@ keyboard_destroy(struct keyboard_struct* p_keyboard) {
   util_free(p_keyboard);
 }
 
-void
-keyboard_set_links(struct keyboard_struct* p_keyboard, uint8_t bits) {
+void keyboard_set_links(struct keyboard_struct *p_keyboard, uint8_t bits) {
   p_keyboard->keyboard_links = bits;
 }
 
-void
-keyboard_set_virtual_updated_callback(struct keyboard_struct* p_keyboard,
-                                      void (*p_callback)(void*),
-                                      void* p_callback_object) {
+void keyboard_set_virtual_updated_callback(struct keyboard_struct *p_keyboard,
+                                           void (*p_callback)(void *),
+                                           void *p_callback_object) {
   p_keyboard->p_virtual_updated_callback = p_callback;
   p_keyboard->p_virtual_updated_callback_object = p_callback_object;
 }
 
-void
-keyboard_set_fast_mode_callback(struct keyboard_struct* p_keyboard,
-                                void (*p_set_fast_mode_callback)(void* p,
-                                                                int fast),
-                                void* p_set_fast_mode_callback_object) {
+void keyboard_set_fast_mode_callback(struct keyboard_struct *p_keyboard,
+                                     void (*p_set_fast_mode_callback)(void *p,
+                                                                      int fast),
+                                     void *p_set_fast_mode_callback_object) {
   p_keyboard->p_set_fast_mode_callback = p_set_fast_mode_callback;
   p_keyboard->p_set_fast_mode_callback_object = p_set_fast_mode_callback_object;
 }
 
-void
-keyboard_power_on_reset(struct keyboard_struct* p_keyboard) {
+void keyboard_power_on_reset(struct keyboard_struct *p_keyboard) {
   uint32_t i;
   uint8_t keyboard_links = p_keyboard->keyboard_links;
 
-  (void) memset(p_keyboard->p_virtual_keyboard,
-                '\0',
-                sizeof(struct keyboard_state));
-  (void) memset(p_keyboard->p_physical_keyboard,
-                '\0',
-                sizeof(struct keyboard_state));
+  (void)memset(p_keyboard->p_virtual_keyboard, '\0',
+               sizeof(struct keyboard_state));
+  (void)memset(p_keyboard->p_physical_keyboard, '\0',
+               sizeof(struct keyboard_state));
 
   for (i = 0; i < 8; ++i) {
     int bit = (keyboard_links & 1);
@@ -767,9 +731,8 @@ keyboard_power_on_reset(struct keyboard_struct* p_keyboard) {
   }
 }
 
-void
-keyboard_set_capture_file_name(struct keyboard_struct* p_keyboard,
-                               const char* p_name) {
+void keyboard_set_capture_file_name(struct keyboard_struct *p_keyboard,
+                                    const char *p_name) {
   char buf[k_capture_header_size];
 
   assert(p_keyboard->p_capture_file == NULL);
@@ -778,17 +741,15 @@ keyboard_set_capture_file_name(struct keyboard_struct* p_keyboard,
   p_keyboard->p_capture_file = util_file_open(p_name, 1, 1);
   p_keyboard->p_capture_file_name = util_strdup(p_name);
 
-  (void) memset(buf, '\0', sizeof(buf));
-  (void) memcpy(buf, k_capture_header, strlen(k_capture_header));
-  (void) memcpy((buf + k_capture_version_offset),
-                BEEBJIT_VERSION,
-                strlen(BEEBJIT_VERSION));
+  (void)memset(buf, '\0', sizeof(buf));
+  (void)memcpy(buf, k_capture_header, strlen(k_capture_header));
+  (void)memcpy((buf + k_capture_version_offset), BEEBJIT_VERSION,
+               strlen(BEEBJIT_VERSION));
   util_file_write(p_keyboard->p_capture_file, buf, sizeof(buf));
 }
 
-static void
-keyboard_start_file_replay(struct keyboard_struct* p_keyboard,
-                           struct util_file* p_file) {
+static void keyboard_start_file_replay(struct keyboard_struct *p_keyboard,
+                                       struct util_file *p_file) {
   char buf[k_capture_header_size];
   uint64_t ret;
 
@@ -803,26 +764,22 @@ keyboard_start_file_replay(struct keyboard_struct* p_keyboard,
   if (memcmp(buf, k_capture_header, strlen(k_capture_header))) {
     util_bail("capture file has bad header");
   }
-  (void) memcpy(&p_keyboard->replay_version[0],
-                &buf[k_capture_version_offset],
-                k_capture_version_len);
+  (void)memcpy(&p_keyboard->replay_version[0], &buf[k_capture_version_offset],
+               k_capture_version_len);
   p_keyboard->replay_version[k_capture_version_len - 1] = '\0';
 
-  (void) timing_start_timer_with_value(p_keyboard->p_timing,
-                                       p_keyboard->replay_timer_id,
-                                       0);
+  (void)timing_start_timer_with_value(p_keyboard->p_timing,
+                                      p_keyboard->replay_timer_id, 0);
   keyboard_read_replay_frame(p_keyboard);
 }
 
-const char*
-keyboard_get_replay_version(struct keyboard_struct* p_keyboard) {
+const char *keyboard_get_replay_version(struct keyboard_struct *p_keyboard) {
   return &p_keyboard->replay_version[0];
 }
 
-void
-keyboard_set_replay_file_name(struct keyboard_struct* p_keyboard,
-                              const char* p_name) {
-  struct util_file* p_file = util_file_open(p_name, 0, 0);
+void keyboard_set_replay_file_name(struct keyboard_struct *p_keyboard,
+                                   const char *p_name) {
+  struct util_file *p_file = util_file_open(p_name, 0, 0);
 
   assert(p_keyboard->p_replay_file == NULL);
   assert(p_keyboard->p_replay_file_name == NULL);
@@ -832,27 +789,24 @@ keyboard_set_replay_file_name(struct keyboard_struct* p_keyboard,
   keyboard_start_file_replay(p_keyboard, p_file);
 }
 
-int
-keyboard_is_capturing(struct keyboard_struct* p_keyboard) {
+int keyboard_is_capturing(struct keyboard_struct *p_keyboard) {
   return (p_keyboard->p_capture_file != NULL);
 }
 
-int
-keyboard_is_replaying(struct keyboard_struct* p_keyboard) {
+int keyboard_is_replaying(struct keyboard_struct *p_keyboard) {
   return (p_keyboard->p_replay_file != NULL);
 }
 
-void
-keyboard_end_replay(struct keyboard_struct* p_keyboard) {
-  struct util_file* p_replay_file = p_keyboard->p_replay_file;
-  char* p_replay_file_name = p_keyboard->p_replay_file_name;
-  struct timing_struct* p_timing = p_keyboard->p_timing;
+void keyboard_end_replay(struct keyboard_struct *p_keyboard) {
+  struct util_file *p_replay_file = p_keyboard->p_replay_file;
+  char *p_replay_file_name = p_keyboard->p_replay_file_name;
+  struct timing_struct *p_timing = p_keyboard->p_timing;
 
   assert(p_replay_file != NULL);
   assert(p_replay_file_name != NULL);
   assert(p_keyboard->p_active == p_keyboard->p_virtual_keyboard);
 
-  (void) timing_stop_timer(p_timing, p_keyboard->replay_timer_id);
+  (void)timing_stop_timer(p_timing, p_keyboard->replay_timer_id);
 
   util_file_close(p_replay_file);
   p_keyboard->p_replay_file = NULL;
@@ -871,8 +825,7 @@ keyboard_end_replay(struct keyboard_struct* p_keyboard) {
   }
 }
 
-int
-keyboard_can_rewind(struct keyboard_struct* p_keyboard) {
+int keyboard_can_rewind(struct keyboard_struct *p_keyboard) {
   int is_capturing;
   int is_replaying;
 
@@ -899,9 +852,8 @@ keyboard_can_rewind(struct keyboard_struct* p_keyboard) {
   return 0;
 }
 
-void
-keyboard_rewind(struct keyboard_struct* p_keyboard, uint64_t stop_cycles) {
-  struct timing_struct* p_timing = p_keyboard->p_timing;
+void keyboard_rewind(struct keyboard_struct *p_keyboard, uint64_t stop_cycles) {
+  struct timing_struct *p_timing = p_keyboard->p_timing;
 
   int is_capturing = keyboard_is_capturing(p_keyboard);
   int is_replaying = keyboard_is_replaying(p_keyboard);
@@ -912,8 +864,8 @@ keyboard_rewind(struct keyboard_struct* p_keyboard, uint64_t stop_cycles) {
   }
 
   if (is_capturing) {
-    char* p_capture_file_name = p_keyboard->p_capture_file_name;
-    char* p_new_replay_file_name = util_strdup2(p_capture_file_name, ".replay");
+    char *p_capture_file_name = p_keyboard->p_capture_file_name;
+    char *p_new_replay_file_name = util_strdup2(p_capture_file_name, ".replay");
     util_file_close(p_keyboard->p_capture_file);
     p_keyboard->p_capture_file = NULL;
     p_keyboard->p_capture_file_name = NULL;
@@ -924,23 +876,20 @@ keyboard_rewind(struct keyboard_struct* p_keyboard, uint64_t stop_cycles) {
     keyboard_set_replay_file_name(p_keyboard, p_new_replay_file_name);
     util_free(p_new_replay_file_name);
   } else {
-    struct util_file* p_replay_file = p_keyboard->p_replay_file;
+    struct util_file *p_replay_file = p_keyboard->p_replay_file;
 
-    (void) timing_stop_timer(p_timing, p_keyboard->replay_timer_id);
+    (void)timing_stop_timer(p_timing, p_keyboard->replay_timer_id);
 
     p_keyboard->p_replay_file = NULL;
     util_file_seek(p_replay_file, 0);
     keyboard_start_file_replay(p_keyboard, p_replay_file);
   }
 
-  (void) timing_start_timer_with_value(p_timing,
-                                       p_keyboard->rewind_timer_id,
-                                       stop_cycles);
+  (void)timing_start_timer_with_value(p_timing, p_keyboard->rewind_timer_id,
+                                      stop_cycles);
 
   if (p_keyboard->log_replay) {
-    log_do_log(k_log_keyboard,
-               k_log_info,
-               "rewind replay to %"PRIu64,
+    log_do_log(k_log_keyboard, k_log_info, "rewind replay to %" PRIu64,
                stop_cycles);
   }
 
@@ -950,59 +899,51 @@ keyboard_rewind(struct keyboard_struct* p_keyboard, uint64_t stop_cycles) {
   }
 }
 
-int
-keyboard_bbc_is_key_pressed(struct keyboard_struct* p_keyboard,
-                            uint8_t row,
-                            uint8_t col) {
+int keyboard_bbc_is_key_pressed(struct keyboard_struct *p_keyboard, uint8_t row,
+                                uint8_t col) {
   return p_keyboard->p_active->bbc_keys[row][col];
 }
 
-int
-keyboard_bbc_is_key_column_pressed(struct keyboard_struct* p_keyboard,
-                                   uint8_t col) {
+int keyboard_bbc_is_key_column_pressed(struct keyboard_struct *p_keyboard,
+                                       uint8_t col) {
   uint8_t count = p_keyboard->p_active->bbc_keys_count_col[col];
   return (count > 0);
 }
 
-int
-keyboard_bbc_is_any_key_pressed(struct keyboard_struct* p_keyboard) {
+int keyboard_bbc_is_any_key_pressed(struct keyboard_struct *p_keyboard) {
   uint8_t count = p_keyboard->p_active->bbc_keys_count;
   return (count > 0);
 }
 
-int
-keyboard_is_key_down(struct keyboard_struct* p_keyboard, uint8_t key) {
+int keyboard_is_key_down(struct keyboard_struct *p_keyboard, uint8_t key) {
   return keyboard_is_key_state_down(p_keyboard->p_active, key);
 }
 
-int
-keyboard_consume_key_press(struct keyboard_struct* p_keyboard, uint8_t key) {
-  struct keyboard_state* p_state = p_keyboard->p_active;
-  int ret = !!(p_state->key_state[key] &
-               k_keyboard_state_flag_unconsumed_press);
+int keyboard_consume_key_press(struct keyboard_struct *p_keyboard,
+                               uint8_t key) {
+  struct keyboard_state *p_state = p_keyboard->p_active;
+  int ret =
+      !!(p_state->key_state[key] & k_keyboard_state_flag_unconsumed_press);
   p_state->key_state[key] &= ~k_keyboard_state_flag_unconsumed_press;
 
   return ret;
 }
 
-int
-keyboard_consume_alt_key_press(struct keyboard_struct* p_keyboard,
-                               uint8_t key) {
+int keyboard_consume_alt_key_press(struct keyboard_struct *p_keyboard,
+                                   uint8_t key) {
   /* NOTE: alt key activity always checks the physical keyboard only. This is
    * so that emulator keys work without tangling with the replay.
    */
-  struct keyboard_state* p_state = p_keyboard->p_physical_keyboard;
-  int ret = !!(p_state->alt_key_state[key] &
-               k_keyboard_state_flag_unconsumed_press);
+  struct keyboard_state *p_state = p_keyboard->p_physical_keyboard;
+  int ret =
+      !!(p_state->alt_key_state[key] & k_keyboard_state_flag_unconsumed_press);
   p_state->alt_key_state[key] &= ~k_keyboard_state_flag_unconsumed_press;
 
   return ret;
 }
 
-static void
-keyboard_put_key_in_queue(struct keyboard_struct* p_keyboard,
-                          uint8_t key,
-                          int is_down) {
+static void keyboard_put_key_in_queue(struct keyboard_struct *p_keyboard,
+                                      uint8_t key, int is_down) {
   /* Called from the system thread.
    * Only the system thread puts keys in the queue and that's all it does.
    */
@@ -1024,21 +965,21 @@ keyboard_put_key_in_queue(struct keyboard_struct* p_keyboard,
   os_lock_unlock(p_keyboard->p_lock);
 }
 
-void
-keyboard_system_key_pressed(struct keyboard_struct* p_keyboard, uint8_t key) {
+void keyboard_system_key_pressed(struct keyboard_struct *p_keyboard,
+                                 uint8_t key) {
   /* Called from the system thread. */
   keyboard_put_key_in_queue(p_keyboard, key, 1);
 }
 
-void
-keyboard_system_key_released(struct keyboard_struct* p_keyboard, uint8_t key) {
+void keyboard_system_key_released(struct keyboard_struct *p_keyboard,
+                                  uint8_t key) {
   /* Called from the system thread. */
   keyboard_put_key_in_queue(p_keyboard, key, 0);
 }
 
-static int
-keyboard_is_emulator_internal_key(struct keyboard_state* p_state, uint8_t key) {
-  (void) p_state;
+static int keyboard_is_emulator_internal_key(struct keyboard_state *p_state,
+                                             uint8_t key) {
+  (void)p_state;
 
   if (key == k_keyboard_key_home) {
     /* Enter debugger. */
@@ -1050,17 +991,15 @@ keyboard_is_emulator_internal_key(struct keyboard_state* p_state, uint8_t key) {
   return 0;
 }
 
-static void
-keyboard_apply_physical_keys(struct keyboard_struct* p_keyboard,
-                             uint8_t* p_keys,
-                             uint8_t* p_is_downs,
-                             uint32_t num_keys) {
+static void keyboard_apply_physical_keys(struct keyboard_struct *p_keyboard,
+                                         uint8_t *p_keys, uint8_t *p_is_downs,
+                                         uint32_t num_keys) {
   uint8_t filtered_keys[256];
   uint8_t filtered_is_downs[256];
   uint32_t i;
 
   uint32_t num_keys_filtered = 0;
-  struct keyboard_state* p_state = p_keyboard->p_physical_keyboard;
+  struct keyboard_state *p_state = p_keyboard->p_physical_keyboard;
 
   for (i = 0; i < num_keys; ++i) {
     uint8_t key = p_keys[i];
@@ -1091,10 +1030,7 @@ keyboard_apply_physical_keys(struct keyboard_struct* p_keyboard,
     return;
   }
 
-  keyboard_capture_keys(p_keyboard,
-                        0,
-                        num_keys_filtered,
-                        filtered_keys,
+  keyboard_capture_keys(p_keyboard, 0, num_keys_filtered, filtered_keys,
                         filtered_is_downs);
 
   if (p_keyboard->p_active == p_keyboard->p_physical_keyboard) {
@@ -1102,8 +1038,7 @@ keyboard_apply_physical_keys(struct keyboard_struct* p_keyboard,
   }
 }
 
-void
-keyboard_read_queue(struct keyboard_struct* p_keyboard) {
+void keyboard_read_queue(struct keyboard_struct *p_keyboard) {
   /* Called from the BBC thread. */
   uint8_t keys[k_keyboard_queue_size];
   uint8_t is_downs[k_keyboard_queue_size];
@@ -1111,7 +1046,7 @@ keyboard_read_queue(struct keyboard_struct* p_keyboard) {
   uint32_t num_keys;
 
   int has_release_all = 0;
-  volatile uint32_t* p_queue_pos = &p_keyboard->queue_pos;
+  volatile uint32_t *p_queue_pos = &p_keyboard->queue_pos;
 
   /* Always check the physical keyboard. Even if we're replaying a replay, we
    * want to honor special emulator keys, i.e. Alt+combo.
@@ -1160,9 +1095,7 @@ keyboard_read_queue(struct keyboard_struct* p_keyboard) {
   }
 }
 
-void
-keyboard_add_remap(struct keyboard_struct* p_keyboard,
-                   uint8_t from,
-                   uint8_t to) {
+void keyboard_add_remap(struct keyboard_struct *p_keyboard, uint8_t from,
+                        uint8_t to) {
   p_keyboard->remap[from] = to;
 }

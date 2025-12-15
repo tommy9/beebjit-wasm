@@ -2832,7 +2832,16 @@ static void bbc_start_timer_tick(struct bbc_struct *p_bbc) {
     speed = (5ull * 1000 * 1000 * 1000);
   }
 
+#ifdef __EMSCRIPTEN__
+  /* In Emscripten, we run in small time slices (e.g. 20ms = 40k cycles).
+   * If cycle_per_run_fast is too large (like 10M for 5GHz), the timer
+   * will not fire within the slice, causing input buffer overflow and lag.
+   * We want 'fast' mode (no sleep) but reasonably frequent system callbacks.
+   */
+  p_bbc->cycles_per_run_fast = p_bbc->cycles_per_run_normal;
+#else
   p_bbc->cycles_per_run_fast = (speed / p_bbc->wakeup_rate);
+#endif
 
   if (util_get_u32_option(&option_cycles_per_run, p_bbc->options.p_opt_flags,
                           "bbc:cycles-per-run=")) {
