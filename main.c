@@ -74,6 +74,14 @@ static void web_main_loop(void) {
   /* TODO: Adjust based on actual frame time? */
   bbc_run_slice(g_p_bbc, 40000);
 
+  /* We need to tell the video system that wall time has passed, so it knows
+   * it's time to generate another VSYNC and render a frame.
+   * 20000us = 20ms = 50Hz.
+   */
+  if (g_p_video) {
+    video_apply_wall_time_delta(g_p_video, 20000);
+  }
+
   /* Check for VSYNC message */
   /* Since we are running synchronously, messages might be in the queue. */
   /* But bbc_run_slice runs the CPU which pushes messages. */
@@ -92,14 +100,8 @@ static void web_main_loop(void) {
 
   static int frame_count = 0;
   frame_count++;
-  if ((frame_count % 60) == 0) {
-    printf("Web Loop: frame %d\n", frame_count);
-  }
 
   if (os_poller_handle_triggered(g_p_poller, 0)) {
-    if ((frame_count % 60) == 0) {
-      printf("Web Loop: Message triggered!\n");
-    }
     struct bbc_message message;
     int do_full_render;
     int do_clear_after_paint;
@@ -116,9 +118,6 @@ static void web_main_loop(void) {
     }
 
     if (message.data[0] == k_message_vsync) {
-      if ((frame_count % 60) == 0) {
-        printf("Web Loop: VSYNC received\n");
-      }
       do_full_render = message.data[1];
       do_clear_after_paint = message.data[2];
       cycles = message.data[3];
@@ -143,6 +142,10 @@ static void web_main_loop(void) {
 
   /* Process Input */
   os_window_process_events(g_p_window);
+
+  if ((frame_count % 60) == 0) {
+    printf("Web Loop: frame %d\n", frame_count);
+  }
 }
 #endif
 

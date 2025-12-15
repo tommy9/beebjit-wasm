@@ -5,6 +5,7 @@
 
 #include <SDL2/SDL.h>
 #include <emscripten.h>
+#include <stdio.h>
 
 struct os_window_struct {
   SDL_Window *p_window;
@@ -97,7 +98,7 @@ static int os_window_map_key(SDL_Keycode key) {
   /* TODO: Map SDL keys to BeebJIT keys. */
   /* This is a very basic mapping. */
   if (key >= SDLK_a && key <= SDLK_z) {
-    return (key - SDLK_a) + 'a';
+    return (key - SDLK_a) + 'A';
   }
   if (key >= SDLK_0 && key <= SDLK_9) {
     return (key - SDLK_0) + '0';
@@ -123,22 +124,27 @@ static int os_window_map_key(SDL_Keycode key) {
     return k_keyboard_key_caps_lock;
   case SDLK_F12:
     return k_keyboard_key_f12;
-    /* Add more mappings as needed. */
+  default:
+    // pass through
+    return key;
   }
-  return 0;
 }
 
 void os_window_process_events(struct os_window_struct *p_window) {
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
+    // printf("SDL Event: type=%x\n", event.type);
     switch (event.type) {
     case SDL_QUIT:
       p_window->closed = 1;
       break;
     case SDL_KEYDOWN:
     case SDL_KEYUP:
+      printf("SDL Key Event: type=%x scancode=%d sym=%d\n", event.type,
+             event.key.keysym.scancode, event.key.keysym.sym);
       if (p_window->p_keyboard) {
         int key = os_window_map_key(event.key.keysym.sym);
+        printf("Mapped key: %d\n", key);
         if (key) {
           if (event.type == SDL_KEYDOWN) {
             keyboard_system_key_pressed(p_window->p_keyboard, key);

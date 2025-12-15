@@ -38,7 +38,6 @@
 
 #include <assert.h>
 #include <inttypes.h>
-#include <stdio.h>
 #include <string.h>
 
 static const size_t k_bbc_os_rom_offset = 0xC000;
@@ -2640,8 +2639,6 @@ static void bbc_start_timer_tick(struct bbc_struct *p_bbc);
 void bbc_run_slice(struct bbc_struct *p_bbc, uint64_t cycles) {
   struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
-  printf("bbc_run_slice start: requesting %" PRIu64 " cycles\n", cycles);
-
   if (!p_bbc->thread_allocated) {
     bbc_start_timer_tick(p_bbc);
     p_bbc->thread_allocated = 1;
@@ -2658,8 +2655,6 @@ void bbc_run_slice(struct bbc_struct *p_bbc, uint64_t cycles) {
 
   /* Clear exit flags so we can run again */
   p_cpu_driver->flags &= ~k_cpu_flag_exited;
-
-  printf("bbc_run_slice end\n");
 }
 
 static inline void bbc_check_alt_keys(struct bbc_struct *p_bbc) {
@@ -2987,6 +2982,10 @@ void bbc_set_autoboot(struct bbc_struct *p_bbc, int autoboot_flag) {
 
 void bbc_set_commands(struct bbc_struct *p_bbc, const char *p_commands) {
   debug_set_commands(p_bbc->p_debug, p_commands);
+}
+
+uint64_t bbc_get_cycles(struct bbc_struct *p_bbc) {
+  return timing_get_total_timer_ticks(p_bbc->p_timing);
 }
 
 #include "test-bbc.c"

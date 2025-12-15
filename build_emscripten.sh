@@ -3,12 +3,13 @@ set -e
 
 emcc -Wall -Wextra \
     -Wno-unknown-warning-option -Wno-address-of-packed-member -Wno-unused-parameter \
-    -O1 -DNDEBUG -o beebjit.html \
+    -O2 -DNDEBUG -o beebjit.html \
+    --shell-file shell.html \
     -s USE_SDL=2 \
     -s ALLOW_MEMORY_GROWTH=1 \
     -s FORCE_FILESYSTEM=1 \
     -s "EXPORTED_RUNTIME_METHODS=['ccall','cwrap']" \
-    -s ASSERTIONS=2 \
+    -s ASSERTIONS=0 \
     -g \
     --preload-file roms \
     --preload-file test \

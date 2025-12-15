@@ -11,9 +11,7 @@
 #include "util.h"
 
 #include <assert.h>
-#include <inttypes.h>
 #include <stdint.h>
-#include <stdio.h>
 
 enum {
   k_interp_special_debug = 1,
@@ -1141,14 +1139,7 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
    */
   goto do_special_checks;
 
-  static int s_log_counter = 0;
-
   while (1) {
-    if (s_log_counter-- <= 0) {
-      s_log_counter = 10000;
-      printf("interp loop: pc=%04x opcode=%02x countdown=%" PRId64 "\n", pc,
-             opcode, countdown);
-    }
     switch (opcode) {
     case 0x00: /* BRK */
       /* EMU NOTE: if both an NMI and normal IRQ are asserted at the same time,

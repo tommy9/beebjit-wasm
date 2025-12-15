@@ -84,16 +84,16 @@ enum {
 };
 
 struct video_struct {
-  uint8_t* p_bbc_mem;
-  uint8_t* p_shadow_mem;
+  uint8_t *p_bbc_mem;
+  uint8_t *p_shadow_mem;
   int externally_clocked;
-  struct timing_struct* p_timing;
-  struct teletext_struct* p_teletext;
-  struct via_struct* p_system_via;
+  struct timing_struct *p_timing;
+  struct teletext_struct *p_teletext;
+  struct via_struct *p_system_via;
   uint32_t timer_id;
-  void (*p_framebuffer_ready_callback)(void*, int, int, int);
-  void* p_framebuffer_ready_object;
-  int* p_fast_flag;
+  void (*p_framebuffer_ready_callback)(void *, int, int, int);
+  void *p_framebuffer_ready_object;
+  int *p_fast_flag;
 
   int log_timer;
   uint32_t log_count_horiz_total;
@@ -101,7 +101,7 @@ struct video_struct {
   uint32_t log_count_vsync_width;
 
   /* Rendering. */
-  struct render_struct* p_render;
+  struct render_struct *p_render;
   int is_framing_changed_for_render;
   int is_wall_time_vsync_hit;
   uint64_t last_wall_time_vsync_hit_cycles;
@@ -194,12 +194,9 @@ struct video_struct {
 };
 
 static inline uint8_t
-video_read_data_byte(struct video_struct* p_video,
-                     uint64_t ticks,
-                     uint32_t address_counter,
-                     uint8_t scanline_counter,
-                     uint32_t screen_wrap_add,
-                     int is_teletext) {
+video_read_data_byte(struct video_struct *p_video, uint64_t ticks,
+                     uint32_t address_counter, uint8_t scanline_counter,
+                     uint32_t screen_wrap_add, int is_teletext) {
   uint32_t address;
 
   /* If MA13 set => MODE7 style addressing. */
@@ -239,8 +236,7 @@ video_read_data_byte(struct video_struct* p_video,
   }
 }
 
-static inline void
-video_start_new_frame(struct video_struct* p_video) {
+static inline void video_start_new_frame(struct video_struct *p_video) {
   uint32_t address_counter;
 
   /* video_start_new_frame() is always called as an addendum to starting a new
@@ -278,11 +274,10 @@ video_start_new_frame(struct video_struct* p_video) {
   }
 }
 
-void
-video_force_paint(struct video_struct* p_video, int do_clear_after_paint) {
+void video_force_paint(struct video_struct *p_video, int do_clear_after_paint) {
   int do_full_render = p_video->externally_clocked;
-  int do_wait_for_paint = (p_video->opt_is_always_render ||
-                           p_video->has_paint_timer_triggered);
+  int do_wait_for_paint =
+      (p_video->opt_is_always_render || p_video->has_paint_timer_triggered);
 
   assert(render_has_buffer(p_video->p_render));
 
@@ -291,13 +286,11 @@ video_force_paint(struct video_struct* p_video, int do_clear_after_paint) {
    * as for the next frame.
    */
   p_video->p_framebuffer_ready_callback(p_video->p_framebuffer_ready_object,
-                                        do_full_render,
-                                        do_clear_after_paint,
+                                        do_full_render, do_clear_after_paint,
                                         do_wait_for_paint);
 }
 
-static void
-video_do_paint(struct video_struct* p_video) {
+static void video_do_paint(struct video_struct *p_video) {
   int do_clear_after_paint;
 
   /* Skip the paint for the appropriate option. */
@@ -315,28 +308,25 @@ video_do_paint(struct video_struct* p_video) {
   p_video->is_framing_changed_for_render = 0;
 }
 
-static inline int
-video_is_at_vsync_raise(struct video_struct* p_video) {
+static inline int video_is_at_vsync_raise(struct video_struct *p_video) {
   if (timing_get_scaled_total_timer_ticks(p_video->p_timing) ==
-      (uint64_t) p_video->last_vsync_raise_ticks) {
+      (uint64_t)p_video->last_vsync_raise_ticks) {
     assert(p_video->in_vsync);
     return 1;
   }
   return 0;
 }
 
-static int
-video_is_at_vsync_lower(struct video_struct* p_video) {
+static int video_is_at_vsync_lower(struct video_struct *p_video) {
   if (timing_get_scaled_total_timer_ticks(p_video->p_timing) ==
-      (uint64_t) p_video->last_vsync_lower_ticks) {
+      (uint64_t)p_video->last_vsync_lower_ticks) {
     assert(!p_video->in_vsync);
     return 1;
   }
   return 0;
 }
 
-static void
-video_check_go_inactive(struct video_struct* p_video) {
+static void video_check_go_inactive(struct video_struct *p_video) {
   assert(!p_video->externally_clocked);
 
   assert(p_video->is_rendering_active);
@@ -362,9 +352,8 @@ video_check_go_inactive(struct video_struct* p_video) {
   p_video->is_wall_time_vsync_hit = 0;
 }
 
-static void
-video_check_go_active(struct video_struct* p_video) {
-  struct render_struct* p_render;
+static void video_check_go_active(struct video_struct *p_video) {
+  struct render_struct *p_render;
   uint32_t i;
 
   assert(!p_video->externally_clocked);
@@ -389,8 +378,7 @@ video_check_go_active(struct video_struct* p_video) {
   if (video_is_at_vsync_lower(p_video)) {
     /* Proceed. */
   } else if (timing_has_scaled_ticks_passed(
-                 p_video->p_timing,
-                 p_video->last_wall_time_vsync_hit_cycles,
+                 p_video->p_timing, p_video->last_wall_time_vsync_hit_cycles,
                  100000)) {
     /* This is possible if the CRTC configuration isn't generating vsyncs. In
      * this case, we still want to make rendering active to capture output.
@@ -429,9 +417,8 @@ video_check_go_active(struct video_struct* p_video) {
   p_video->timer_fire_mode = k_video_timer_null;
 }
 
-static void
-video_flyback_callback(void* p) {
-  struct video_struct* p_video = (struct video_struct*) p;
+static void video_flyback_callback(void *p) {
+  struct video_struct *p_video = (struct video_struct *)p;
 
   assert(!p_video->externally_clocked);
 
@@ -441,9 +428,8 @@ video_flyback_callback(void* p) {
   }
 }
 
-static void
-video_update_VSYNC(struct video_struct* p_video, uint64_t ticks) {
-  struct via_struct* p_system_via;
+static void video_update_VSYNC(struct video_struct *p_video, uint64_t ticks) {
+  struct via_struct *p_system_via;
   int is_new_vsync;
 
   if (p_video->is_interlace && !p_video->is_odd_frame) {
@@ -489,13 +475,10 @@ video_update_VSYNC(struct video_struct* p_video, uint64_t ticks) {
   }
 }
 
-static void
-video_do_rendering_tick(struct video_struct* p_video,
-                        int* p_is_render_prepared,
-                        uint8_t horiz_counter,
-                        int r0_hit,
-                        int r9_hit,
-                        uint64_t ticks) {
+static void video_do_rendering_tick(struct video_struct *p_video,
+                                    int *p_is_render_prepared,
+                                    uint8_t horiz_counter, int r0_hit,
+                                    int r9_hit, uint64_t ticks) {
   uint16_t address_counter;
   int r1_hit;
   uint8_t data;
@@ -507,8 +490,8 @@ video_do_rendering_tick(struct video_struct* p_video,
     *p_is_render_prepared = 1;
   }
 
-  r1_hit = (horiz_counter ==
-            p_video->crtc_registers[k_crtc_reg_horiz_displayed]);
+  r1_hit =
+      (horiz_counter == p_video->crtc_registers[k_crtc_reg_horiz_displayed]);
 
   if (r1_hit && r9_hit) {
     p_video->address_counter_saved = p_video->address_counter;
@@ -524,12 +507,11 @@ video_do_rendering_tick(struct video_struct* p_video,
       p_video->in_hsync = 0;
     }
   } else {
-    int r2_hit = (horiz_counter ==
-                  p_video->crtc_registers[k_crtc_reg_horiz_position]);
+    int r2_hit =
+        (horiz_counter == p_video->crtc_registers[k_crtc_reg_horiz_position]);
     if (r2_hit && (p_video->hsync_pulse_width > 0)) {
-      render_hsync(
-          p_video->p_render,
-          (p_video->hsync_pulse_width << p_video->clock_tick_shift));
+      render_hsync(p_video->p_render,
+                   (p_video->hsync_pulse_width << p_video->clock_tick_shift));
       p_video->in_hsync = 1;
       p_video->hsync_tick_counter = p_video->hsync_pulse_width;
     }
@@ -561,8 +543,8 @@ video_do_rendering_tick(struct video_struct* p_video,
     if ((p_video->address_counter == cursor_addr) &&
         p_video->has_hit_cursor_line_start &&
         !p_video->has_hit_cursor_line_end &&
-        (!p_video->cursor_flashing || (p_video->crtc_frames &
-                                       p_video->cursor_flash_mask))) {
+        (!p_video->cursor_flashing ||
+         (p_video->crtc_frames & p_video->cursor_flash_mask))) {
       p_video->cursor_skew_counter = p_video->cursor_skew;
     }
     if (p_video->cursor_skew_counter >= 0) {
@@ -582,12 +564,9 @@ video_do_rendering_tick(struct video_struct* p_video,
   }
 
   address_counter = p_video->address_counter;
-  data = video_read_data_byte(p_video,
-                              ticks,
-                              address_counter,
-                              p_video->scanline_counter,
-                              p_video->screen_wrap_add,
-                              (p_video->video_ula_control & k_ula_teletext));
+  data = video_read_data_byte(
+      p_video, ticks, address_counter, p_video->scanline_counter,
+      p_video->screen_wrap_add, (p_video->video_ula_control & k_ula_teletext));
   render_render(p_video->p_render, data, address_counter, ticks);
 
   address_counter++;
@@ -595,8 +574,7 @@ video_do_rendering_tick(struct video_struct* p_video,
   p_video->address_counter = address_counter;
 }
 
-void
-video_advance_crtc_timing(struct video_struct* p_video) {
+void video_advance_crtc_timing(struct video_struct *p_video) {
   uint64_t ticks;
   uint64_t ticks_target;
   uint8_t r0;
@@ -706,12 +684,8 @@ video_advance_crtc_timing(struct video_struct* p_video) {
 
     r0_hit = (horiz_counter == r0);
     if (p_video->is_rendering_active) {
-      video_do_rendering_tick(p_video,
-                              &is_render_prepared,
-                              horiz_counter,
-                              r0_hit,
-                              r9_hit,
-                              ticks);
+      video_do_rendering_tick(p_video, &is_render_prepared, horiz_counter,
+                              r0_hit, r9_hit, ticks);
     }
 
     /* Wraps 0xFF -> 0; uint8_t type. */
@@ -802,7 +776,7 @@ video_advance_crtc_timing(struct video_struct* p_video) {
       p_video->vert_adjust_counter &= 0x1F;
     }
 
-check_r6:
+  check_r6:
     r6_hit = (p_video->vert_counter ==
               p_video->crtc_registers[k_crtc_reg_vert_displayed]);
     if (r6_hit &&
@@ -813,7 +787,7 @@ check_r6:
       p_video->crtc_frames++;
     }
 
-check_r7:
+  check_r7:
     r7_hit = (p_video->vert_counter ==
               p_video->crtc_registers[k_crtc_reg_vert_sync_position]);
     if (r7_hit && !p_video->had_odd_vsync_this_row) {
@@ -838,13 +812,11 @@ check_r7:
          * for interlace odd frames.
          */
         teletext_RA_ISV_changed(
-            p_video->p_teletext,
-            p_video->is_odd_frame,
+            p_video->p_teletext, p_video->is_odd_frame,
             (p_video->crtc_registers[k_crtc_reg_vert_total] >=
              p_video->crtc_registers[k_crtc_reg_vert_displayed]));
       } else {
-        teletext_RA_ISV_changed(p_video->p_teletext,
-                                p_video->scanline_counter,
+        teletext_RA_ISV_changed(p_video->p_teletext, p_video->scanline_counter,
                                 0);
       }
 
@@ -864,9 +836,8 @@ check_r7:
   p_video->num_crtc_advances++;
 }
 
-void
-video_advance_for_memory_sync(void* p) {
-  struct video_struct* p_video = (struct video_struct*) p;
+void video_advance_for_memory_sync(void *p) {
+  struct video_struct *p_video = (struct video_struct *)p;
   /* We could have had a fast -> slow transition but video rendering hasn't yet
    * activated. We need to wait for it to activate.
    */
@@ -876,21 +847,19 @@ video_advance_for_memory_sync(void* p) {
   video_advance_crtc_timing(p_video);
 }
 
-static void
-video_init_timer(struct video_struct* p_video) {
+static void video_init_timer(struct video_struct *p_video) {
   if (p_video->externally_clocked) {
     return;
   }
-  (void) timing_start_timer_with_value(p_video->p_timing, p_video->timer_id, 0);
+  (void)timing_start_timer_with_value(p_video->p_timing, p_video->timer_id, 0);
 }
 
-static inline int
-video_get_flash(struct video_struct* p_video) {
+static inline int video_get_flash(struct video_struct *p_video) {
   return !!(p_video->video_ula_control & k_ula_flash);
 }
 
-static int
-video_is_full_vsync_state_match(struct video_struct* p_video, int is_raise) {
+static int video_is_full_vsync_state_match(struct video_struct *p_video,
+                                           int is_raise) {
   int is_even_field = (p_video->is_interlace && (p_video->crtc_frames & 1));
   assert(p_video->in_vsync == is_raise);
   assert(p_video->has_sane_framing_parameters);
@@ -922,7 +891,7 @@ video_is_full_vsync_state_match(struct video_struct* p_video, int is_raise) {
 }
 
 static inline uint32_t
-video_get_scanlines_per_row(struct video_struct* p_video) {
+video_get_scanlines_per_row(struct video_struct *p_video) {
   uint32_t r9 = p_video->crtc_registers[k_crtc_reg_lines_per_character];
   uint32_t scanlines_per_row = r9;
   scanlines_per_row &= p_video->scanline_mask;
@@ -931,8 +900,8 @@ video_get_scanlines_per_row(struct video_struct* p_video) {
   return scanlines_per_row;
 }
 
-static uint64_t
-video_calculate_timer(struct video_struct* p_video, int clock_speed) {
+static uint64_t video_calculate_timer(struct video_struct *p_video,
+                                      int clock_speed) {
   uint32_t r0;
   uint32_t horiz_counter;
   uint32_t scanline_ticks;
@@ -945,7 +914,8 @@ video_calculate_timer(struct video_struct* p_video, int clock_speed) {
 
   p_video->timer_fire_mode = k_video_timer_null;
 
-  /* If we switched to 1MHz on an odd cycle, the first CRTC tick will only take    * half the time, to re-catch the 1MHz train.
+  /* If we switched to 1MHz on an odd cycle, the first CRTC tick will only take
+   * * half the time, to re-catch the 1MHz train.
    */
   if ((clock_speed == 0) &&
       (timing_get_scaled_total_timer_ticks(p_video->p_timing) & 1)) {
@@ -994,9 +964,8 @@ video_calculate_timer(struct video_struct* p_video, int clock_speed) {
   /* Tread carefully around vsync so as not to miss it. */
   r7 = p_video->crtc_registers[k_crtc_reg_vert_sync_position];
   if (p_video->in_vsync ||
-          (p_video->is_interlace &&
-           (r7 == p_video->vert_counter) &&
-           (p_video->scanline_counter == 0))) {
+      (p_video->is_interlace && (r7 == p_video->vert_counter) &&
+       (p_video->scanline_counter == 0))) {
     /* In interlace mode, stop at half R0. */
     if (p_video->is_interlace && (horiz_counter < p_video->half_r0)) {
       return ((p_video->half_r0 - horiz_counter) << tick_shift);
@@ -1033,8 +1002,8 @@ video_calculate_timer(struct video_struct* p_video, int clock_speed) {
   if (r7 > (r4 + 1)) {
     if ((p_video->vert_counter < r4) ||
         ((p_video->vert_counter == r4) &&
-             (p_video->scanline_counter <
-                  p_video->crtc_registers[k_crtc_reg_lines_per_character]))) {
+         (p_video->scanline_counter <
+          p_video->crtc_registers[k_crtc_reg_lines_per_character]))) {
       return 40000;
     }
   }
@@ -1043,8 +1012,7 @@ video_calculate_timer(struct video_struct* p_video, int clock_speed) {
   return row_ticks;
 }
 
-static void
-video_update_timer(struct video_struct* p_video) {
+static void video_update_timer(struct video_struct *p_video) {
   int clock_speed;
   uint64_t timer_value;
 
@@ -1056,23 +1024,18 @@ video_update_timer(struct video_struct* p_video) {
 
   timer_value = video_calculate_timer(p_video, clock_speed);
   if (p_video->log_timer) {
-    log_do_log(k_log_video,
-               k_log_info,
-               "timer update, now %"PRId64" hc %d sc %d vc %d",
-               timer_value,
-               p_video->horiz_counter,
-               p_video->scanline_counter,
+    log_do_log(k_log_video, k_log_info,
+               "timer update, now %" PRId64 " hc %d sc %d vc %d", timer_value,
+               p_video->horiz_counter, p_video->scanline_counter,
                p_video->vert_counter);
   }
   assert(timer_value < (4 * 1024 * 1024));
 
-  (void) timing_set_timer_value(p_video->p_timing,
-                                p_video->timer_id,
-                                timer_value);
+  (void)timing_set_timer_value(p_video->p_timing, p_video->timer_id,
+                               timer_value);
 }
 
-static uint32_t
-video_jump_to_vsync_start(struct video_struct* p_video) {
+static uint32_t video_jump_to_vsync_start(struct video_struct *p_video) {
   uint32_t crtc_ticks;
   uint32_t r0;
 
@@ -1111,8 +1074,7 @@ video_jump_to_vsync_start(struct video_struct* p_video) {
   return crtc_ticks;
 }
 
-static uint32_t
-video_jump_to_vsync_end(struct video_struct* p_video) {
+static uint32_t video_jump_to_vsync_end(struct video_struct *p_video) {
   uint32_t crtc_ticks;
   uint32_t r0;
 
@@ -1122,8 +1084,8 @@ video_jump_to_vsync_end(struct video_struct* p_video) {
   assert(p_video->vert_counter ==
          p_video->crtc_registers[k_crtc_reg_vert_sync_position]);
   /* Jump from previous state (vsync start) to new state (vsync end). */
-  p_video->scanline_counter = (p_video->vsync_pulse_width *
-                               p_video->scanline_stride);
+  p_video->scanline_counter =
+      (p_video->vsync_pulse_width * p_video->scanline_stride);
   p_video->vsync_scanline_counter = 0;
   p_video->is_odd_vsync = 0;
   if (p_video->is_interlace && (p_video->crtc_frames & 1)) {
@@ -1142,17 +1104,14 @@ video_jump_to_vsync_end(struct video_struct* p_video) {
   return crtc_ticks;
 }
 
-static void
-video_timer_fired(void* p) {
-  struct video_struct* p_video = (struct video_struct*) p;
+static void video_timer_fired(void *p) {
+  struct video_struct *p_video = (struct video_struct *)p;
   int timer_fire_mode = p_video->timer_fire_mode;
 
   assert(!p_video->externally_clocked);
 
   if (p_video->log_timer) {
-    log_do_log(k_log_video,
-               k_log_info,
-               "timer fired #1, ticks %"PRId64,
+    log_do_log(k_log_video, k_log_info, "timer fired #1, ticks %" PRId64,
                timing_get_total_timer_ticks(p_video->p_timing));
   }
 
@@ -1183,9 +1142,9 @@ video_timer_fired(void* p) {
       uint32_t vsync_ticks;
       assert(p_video->timer_fire_mode == k_video_timer_jump_full_frame);
 
-      (void) video_jump_to_vsync_start(p_video);
+      (void)video_jump_to_vsync_start(p_video);
       video_update_VSYNC(p_video, ticks);
-      (void) video_jump_to_vsync_end(p_video);
+      (void)video_jump_to_vsync_end(p_video);
       assert(p_video->in_vsync == 1);
       video_update_VSYNC(p_video, ticks);
       assert(p_video->in_vsync == 0);
@@ -1203,9 +1162,8 @@ video_timer_fired(void* p) {
 
     p_video->prev_system_ticks = ticks;
 
-    (void) timing_set_timer_value(p_video->p_timing,
-                                  p_video->timer_id,
-                                  (crtc_ticks << p_video->clock_tick_shift));
+    (void)timing_set_timer_value(p_video->p_timing, p_video->timer_id,
+                                 (crtc_ticks << p_video->clock_tick_shift));
   } else {
     video_advance_crtc_timing(p_video);
     if (p_video->timer_fire_mode == k_video_timer_expect_vsync_raise) {
@@ -1217,19 +1175,15 @@ video_timer_fired(void* p) {
   }
 
   if (p_video->log_timer) {
-    log_do_log(k_log_video,
-               k_log_info,
-               "timer fired #2, hc %d sc %d vc %d",
-               p_video->horiz_counter,
-               p_video->scanline_counter,
+    log_do_log(k_log_video, k_log_info, "timer fired #2, hc %d sc %d vc %d",
+               p_video->horiz_counter, p_video->scanline_counter,
                p_video->vert_counter);
   }
 
   video_check_go_active(p_video);
 }
 
-static void
-video_mode_updated(struct video_struct* p_video) {
+static void video_mode_updated(struct video_struct *p_video) {
   /* Let the renderer know about the new mode. */
   int is_teletext = (p_video->video_ula_control & k_ula_teletext);
   int chars_per_line = (p_video->video_ula_control & k_ula_chars_per_line);
@@ -1239,16 +1193,15 @@ video_mode_updated(struct video_struct* p_video) {
   render_set_mode(p_video->p_render, clock_speed, chars_per_line, is_teletext);
 }
 
-static void
-video_CB2_changed_callback(void* p, int level, int output) {
+static void video_CB2_changed_callback(void *p, int level, int output) {
   uint32_t address_counter;
-  struct video_struct* p_video;
+  struct video_struct *p_video;
 
   if (!level || !output) {
     return;
   }
 
-  p_video = (struct video_struct*) p;
+  p_video = (struct video_struct *)p;
   address_counter = p_video->address_counter;
 
   /* If the system VIA configures CB2 to an output and flips it low -> high,
@@ -1261,17 +1214,15 @@ video_CB2_changed_callback(void* p, int level, int output) {
   p_video->crtc_registers[k_crtc_reg_light_pen_low] = (address_counter & 0xFF);
 }
 
-static void
-video_PCR_changed_callback(void* p, uint8_t pcr) {
-  struct video_struct* p_video = (struct video_struct*) p;
+static void video_PCR_changed_callback(void *p, uint8_t pcr) {
+  struct video_struct *p_video = (struct video_struct *)p;
 
   video_advance_crtc_timing(p_video);
 
   p_video->via_ca1_irq_level = (pcr & 0x01);
 }
 
-static void
-video_recalculate_framing_sanity(struct video_struct* p_video) {
+static void video_recalculate_framing_sanity(struct video_struct *p_video) {
   uint32_t sane_r9;
   int32_t frame_crtc_ticks = -1;
   int sane = 1;
@@ -1313,8 +1264,8 @@ video_recalculate_framing_sanity(struct video_struct* p_video) {
     frame_crtc_ticks *= scanlines;
     frame_crtc_ticks *= (r4 + 1);
 
-    frame_crtc_ticks += ((r0 + 1) *
-                         p_video->crtc_registers[k_crtc_reg_vert_adjust]);
+    frame_crtc_ticks +=
+        ((r0 + 1) * p_video->crtc_registers[k_crtc_reg_vert_adjust]);
     if (p_video->is_interlace) {
       frame_crtc_ticks += ((r0 + 1) / 2);
     }
@@ -1324,30 +1275,26 @@ video_recalculate_framing_sanity(struct video_struct* p_video) {
   p_video->frame_crtc_ticks = frame_crtc_ticks;
 }
 
-static void
-video_wall_time_vsync_hit(struct video_struct* p_video) {
+static void video_wall_time_vsync_hit(struct video_struct *p_video) {
   p_video->is_wall_time_vsync_hit = 1;
   p_video->last_wall_time_vsync_hit_cycles =
       timing_get_total_timer_ticks(p_video->p_timing);
 }
 
-static void
-video_paint_timer_fired(void* p) {
+static void video_paint_timer_fired(void *p) {
   /* The dance for when we render (draw pixels), paint (blast render buffer to
    * screen), etc. is getting complicated.
    * This paint timer here is not part of the default path. It is only used
    * when some unusual custom options are used.
    */
-  struct video_struct* p_video = (struct video_struct*) p;
-  struct timing_struct* p_timing = p_video->p_timing;
+  struct video_struct *p_video = (struct video_struct *)p;
+  struct timing_struct *p_timing = p_video->p_timing;
   uint32_t timer_id = p_video->paint_timer_id;
 
   assert(render_has_buffer(p_video->p_render));
 
   if (p_video->log_timer) {
-    log_do_log(k_log_video,
-               k_log_info,
-               "paint timer fired, ticks %"PRId64,
+    log_do_log(k_log_video, k_log_info, "paint timer fired, ticks %" PRId64,
                timing_get_total_timer_ticks(p_video->p_timing));
   }
 
@@ -1363,33 +1310,28 @@ video_paint_timer_fired(void* p) {
        * This avoids the second frame being bad with interlaced rendering.
        */
       p_video->is_framing_changed_for_render = 0;
-      (void) timing_stop_timer(p_timing, timer_id);
+      (void)timing_stop_timer(p_timing, timer_id);
     }
   } else {
     /* For fast mode, this paints, and restarts the recurring paint cycles
      * timer.
      */
     video_do_paint(p_video);
-    (void) timing_set_timer_value(p_timing, timer_id, p_video->paint_cycles);
+    (void)timing_set_timer_value(p_timing, timer_id, p_video->paint_cycles);
   }
 }
 
-struct video_struct*
-video_create(uint8_t* p_bbc_mem,
-             uint8_t* p_shadow_mem,
-             int externally_clocked,
-             struct timing_struct* p_timing,
-             struct render_struct* p_render,
-             struct teletext_struct* p_teletext,
-             struct via_struct* p_system_via,
-             void (*p_framebuffer_ready_callback)(void* p,
-                                                  int do_full_paint,
+struct video_struct *
+video_create(uint8_t *p_bbc_mem, uint8_t *p_shadow_mem, int externally_clocked,
+             struct timing_struct *p_timing, struct render_struct *p_render,
+             struct teletext_struct *p_teletext,
+             struct via_struct *p_system_via,
+             void (*p_framebuffer_ready_callback)(void *p, int do_full_paint,
                                                   int framing_changed,
                                                   int do_wait_for_paint),
-             void* p_framebuffer_ready_object,
-             int* p_fast_flag,
-             struct bbc_options* p_options) {
-  struct video_struct* p_video = util_mallocz(sizeof(struct video_struct));
+             void *p_framebuffer_ready_object, int *p_fast_flag,
+             struct bbc_options *p_options) {
+  struct video_struct *p_video = util_mallocz(sizeof(struct video_struct));
 
   p_video->p_bbc_mem = p_bbc_mem;
   p_video->p_shadow_mem = p_shadow_mem;
@@ -1412,57 +1354,48 @@ video_create(uint8_t* p_bbc_mem,
   p_video->num_crtc_advances = 0;
   p_video->has_paint_timer_triggered = 0;
 
-  p_video->timer_id = timing_register_timer(p_timing,
-                                            "video",
-                                            video_timer_fired,
-                                            p_video);
+  p_video->timer_id =
+      timing_register_timer(p_timing, "video", video_timer_fired, p_video);
 
   p_video->crtc_address_register = 0;
 
   p_video->log_timer = util_has_option(p_options->p_log_flags, "video:timer");
-  p_video->opt_is_show_frame_boundaries = util_has_option(
-      p_options->p_opt_flags, "video:frame-boundaries");
-  p_video->opt_is_hack_legacy_quest_cap = util_has_option(
-      p_options->p_opt_flags, "video:hack-legacy-quest-cap");
-  p_video->opt_is_hack_legacy_shift_mode7 = util_has_option(
-      p_options->p_opt_flags, "video:hack-legacy-shift-mode7");
-  p_video->opt_is_always_render = util_has_option(
-      p_options->p_opt_flags, "video:always-render");
+  p_video->opt_is_show_frame_boundaries =
+      util_has_option(p_options->p_opt_flags, "video:frame-boundaries");
+  p_video->opt_is_hack_legacy_quest_cap =
+      util_has_option(p_options->p_opt_flags, "video:hack-legacy-quest-cap");
+  p_video->opt_is_hack_legacy_shift_mode7 =
+      util_has_option(p_options->p_opt_flags, "video:hack-legacy-shift-mode7");
+  p_video->opt_is_always_render =
+      util_has_option(p_options->p_opt_flags, "video:always-render");
 
   p_video->frames_skip = 0;
   p_video->frame_skip_counter = 0;
-  (void) util_get_u32_option(&p_video->frames_skip,
-                             p_options->p_opt_flags,
-                             "video:frames-skip=");
+  (void)util_get_u32_option(&p_video->frames_skip, p_options->p_opt_flags,
+                            "video:frames-skip=");
   p_video->paint_start_cycles = 0;
-  (void) util_get_u64_option(&p_video->paint_start_cycles,
-                             p_options->p_opt_flags,
-                             "video:paint-start-cycles=");
+  (void)util_get_u64_option(&p_video->paint_start_cycles,
+                            p_options->p_opt_flags,
+                            "video:paint-start-cycles=");
   if (p_video->paint_start_cycles > 0) {
-    p_video->paint_timer_id = timing_register_timer(p_timing,
-                                                    "video_paint",
-                                                    video_paint_timer_fired,
-                                                    p_video);
-    (void) timing_start_timer_with_value(p_timing,
-                                         p_video->paint_timer_id,
-                                         p_video->paint_start_cycles);
+    p_video->paint_timer_id = timing_register_timer(
+        p_timing, "video_paint", video_paint_timer_fired, p_video);
+    (void)timing_start_timer_with_value(p_timing, p_video->paint_timer_id,
+                                        p_video->paint_start_cycles);
   }
   /* If paint cycle counting is active (default: no), then after the start
    * threshold is crossed, paint at a perfect virtual 50Hz.
    */
   p_video->paint_cycles = 40000;
-  (void) util_get_u64_option(&p_video->paint_cycles,
-                             p_options->p_opt_flags,
-                             "video:paint-cycles=");
-  p_video->opt_is_always_clear_frame_buffer = util_has_option(
-      p_options->p_opt_flags, "video:always-clear");
+  (void)util_get_u64_option(&p_video->paint_cycles, p_options->p_opt_flags,
+                            "video:paint-cycles=");
+  p_video->opt_is_always_clear_frame_buffer =
+      util_has_option(p_options->p_opt_flags, "video:always-clear");
 
   if (p_system_via) {
-    via_set_CB2_changed_callback(p_system_via,
-                                 video_CB2_changed_callback,
+    via_set_CB2_changed_callback(p_system_via, video_CB2_changed_callback,
                                  p_video);
-    via_set_PCR_changed_callback(p_system_via,
-                                 video_PCR_changed_callback,
+    via_set_PCR_changed_callback(p_system_via, video_PCR_changed_callback,
                                  p_video);
   }
 
@@ -1475,19 +1408,16 @@ video_create(uint8_t* p_bbc_mem,
   return p_video;
 }
 
-void
-video_destroy(struct video_struct* p_video) {
+void video_destroy(struct video_struct *p_video) {
   render_set_flyback_callback(p_video->p_render, NULL, NULL);
   util_free(p_video);
 }
 
-void
-video_set_nula(struct video_struct* p_video, int is_nula) {
+void video_set_nula(struct video_struct *p_video, int is_nula) {
   p_video->is_nula = is_nula;
 }
 
-void
-video_IC32_updated(struct video_struct* p_video, uint8_t IC32) {
+void video_IC32_updated(struct video_struct *p_video, uint8_t IC32) {
   uint32_t screen_wrap_add;
 
   uint32_t size_id = ((IC32 >> 4) & 0x3);
@@ -1526,34 +1456,30 @@ video_IC32_updated(struct video_struct* p_video, uint8_t IC32) {
   p_video->screen_wrap_add = screen_wrap_add;
 }
 
-void
-video_shadow_mode_updated(struct video_struct* p_video,
-                          int is_shadow_displayed) {
+void video_shadow_mode_updated(struct video_struct *p_video,
+                               int is_shadow_displayed) {
   if (p_video->is_rendering_active) {
     video_advance_crtc_timing(p_video);
   }
   p_video->is_shadow_displayed = is_shadow_displayed;
 }
 
-static void
-video_ula_set_control(struct video_struct* p_video, uint8_t val) {
+static void video_ula_set_control(struct video_struct *p_video, uint8_t val) {
   p_video->video_ula_control = val;
   p_video->is_ula_clock_fast = !!(val & k_ula_clock_speed);
 }
 
-static void
-video_ula_power_on_reset(struct video_struct* p_video) {
+static void video_ula_power_on_reset(struct video_struct *p_video) {
   /* Teletext mode, 1MHz operation. */
   video_ula_set_control(p_video, k_ula_teletext);
-  (void) memset(&p_video->ula_palette, '\0', sizeof(p_video->ula_palette));
+  (void)memset(&p_video->ula_palette, '\0', sizeof(p_video->ula_palette));
   p_video->screen_wrap_add = 0;
   p_video->clock_tick_shift = 1;
   p_video->is_shadow_displayed = 0;
   p_video->nula_pending_palette = -1;
 }
 
-static void
-video_crtc_power_on_reset(struct video_struct* p_video) {
+static void video_crtc_power_on_reset(struct video_struct *p_video) {
   /* What initial state should we use for 6845 and Video ULA registers?
    * The 6845 data sheets (all variations?) aren't much help, quoting:
    * http://bitsavers.trailing-edge.com/components/motorola/_dataSheets/6845.pdf
@@ -1652,8 +1578,7 @@ video_crtc_power_on_reset(struct video_struct* p_video) {
   p_video->dispen_shifts[2] = 0;
 }
 
-void
-video_power_on_reset(struct video_struct* p_video) {
+void video_power_on_reset(struct video_struct *p_video) {
   video_crtc_power_on_reset(p_video);
   video_ula_power_on_reset(p_video);
   render_power_on_reset(p_video->p_render);
@@ -1683,24 +1608,20 @@ video_power_on_reset(struct video_struct* p_video) {
   }
 }
 
-uint64_t
-video_get_num_vsyncs(struct video_struct* p_video) {
+uint64_t video_get_num_vsyncs(struct video_struct *p_video) {
   return p_video->num_vsyncs;
 }
 
-uint64_t
-video_get_num_crtc_advances(struct video_struct* p_video) {
+uint64_t video_get_num_crtc_advances(struct video_struct *p_video) {
   return p_video->num_crtc_advances;
 }
 
-struct render_struct*
-video_get_render(struct video_struct* p_video) {
+struct render_struct *video_get_render(struct video_struct *p_video) {
   return p_video->p_render;
 }
 
-void
-video_apply_wall_time_delta(struct video_struct* p_video, uint64_t delta) {
-  struct via_struct* p_system_via;
+void video_apply_wall_time_delta(struct video_struct *p_video, uint64_t delta) {
+  struct via_struct *p_system_via;
   uint64_t wall_time;
 
   wall_time = (p_video->wall_time + delta);
@@ -1737,20 +1658,19 @@ video_apply_wall_time_delta(struct video_struct* p_video, uint64_t delta) {
   video_do_paint(p_video);
 }
 
-void
-video_render_full_frame(struct video_struct* p_video) {
+void video_render_full_frame(struct video_struct *p_video) {
   uint32_t i_cols;
   uint32_t i_lines;
   uint32_t i_rows;
   uint32_t crtc_line_address;
 
-  struct render_struct* p_render = p_video->p_render;
+  struct render_struct *p_render = p_video->p_render;
 
   /* This render function is typically called on a different thread to the
    * BBC thread, so make sure to reload register values from memory.
    */
-  volatile uint8_t* p_regs = (volatile uint8_t*) &p_video->crtc_registers;
-  volatile uint8_t* p_ula_control = &p_video->video_ula_control;
+  volatile uint8_t *p_regs = (volatile uint8_t *)&p_video->crtc_registers;
+  volatile uint8_t *p_ula_control = &p_video->video_ula_control;
 
   uint32_t crtc_start_address = ((p_regs[k_crtc_reg_mem_addr_high] << 8) |
                                  p_regs[k_crtc_reg_mem_addr_low]);
@@ -1762,9 +1682,9 @@ video_render_full_frame(struct video_struct* p_video) {
   uint32_t horiz_total = (p_regs[k_crtc_reg_horiz_total] + 1);
   uint32_t num_pre_lines = 0;
   uint32_t num_pre_cols = 0;
-  struct teletext_struct* p_teletext = p_video->p_teletext;
-  uint32_t hsync_pulse_ticks = (p_video->hsync_pulse_width <<
-                                p_video->clock_tick_shift);
+  struct teletext_struct *p_teletext = p_video->p_teletext;
+  uint32_t hsync_pulse_ticks =
+      (p_video->hsync_pulse_width << p_video->clock_tick_shift);
   int is_teletext = (*p_ula_control & k_ula_teletext);
 
   assert(p_video->externally_clocked);
@@ -1791,7 +1711,7 @@ video_render_full_frame(struct video_struct* p_video) {
   teletext_RA_ISV_changed(p_teletext, 0, 1);
 
   for (i_lines = 0; i_lines < num_pre_lines; ++i_lines) {
-    (void) render_hsync(p_render, hsync_pulse_ticks);
+    (void)render_hsync(p_render, hsync_pulse_ticks);
   }
   for (i_rows = 0; i_rows < num_rows; ++i_rows) {
     for (i_lines = 0; i_lines < num_lines; ++i_lines) {
@@ -1805,12 +1725,8 @@ video_render_full_frame(struct video_struct* p_video) {
       for (i_cols = 0; i_cols < num_cols; ++i_cols) {
         uint8_t data;
         crtc_line_address &= 0x3FFF;
-        data = video_read_data_byte(p_video,
-                                    0,
-                                    crtc_line_address,
-                                    i_lines,
-                                    screen_wrap_add,
-                                    is_teletext);
+        data = video_read_data_byte(p_video, 0, crtc_line_address, i_lines,
+                                    screen_wrap_add, is_teletext);
         render_render(p_render, data, crtc_line_address, 0);
         crtc_line_address++;
       }
@@ -1824,32 +1740,28 @@ video_render_full_frame(struct video_struct* p_video) {
       }
       render_set_DISPEN(p_render, 0);
       teletext_DISPEN_changed(p_teletext, 0);
-      (void) render_hsync(p_render, hsync_pulse_ticks);
+      (void)render_hsync(p_render, hsync_pulse_ticks);
       teletext_DISPEN_changed(p_teletext, 1);
       teletext_DISPEN_changed(p_teletext, 0);
     }
   }
 }
 
-static void
-video_framing_changed(struct video_struct* p_video) {
+static void video_framing_changed(struct video_struct *p_video) {
   p_video->is_framing_changed_for_render = 1;
   if (p_video->externally_clocked) {
     return;
   }
 
   if (p_video->log_timer) {
-    log_do_log(k_log_video,
-               k_log_info,
-               "framing changed, ticks %"PRId64,
+    log_do_log(k_log_video, k_log_info, "framing changed, ticks %" PRId64,
                timing_get_total_timer_ticks(p_video->p_timing));
   }
 
   video_update_timer(p_video);
 }
 
-static void
-video_check_hack_legacy_shift_mode7(struct video_struct* p_video) {
+static void video_check_hack_legacy_shift_mode7(struct video_struct *p_video) {
   if (!p_video->opt_is_hack_legacy_shift_mode7) {
     return;
   }
@@ -1858,8 +1770,7 @@ video_check_hack_legacy_shift_mode7(struct video_struct* p_video) {
    * is centered the same as the other modes).
    */
   if (!(p_video->video_ula_control & k_ula_teletext) ||
-      (p_video->skew_dispen_index != 1) ||
-      (p_video->cursor_skew != 2)) {
+      (p_video->skew_dispen_index != 1) || (p_video->cursor_skew != 2)) {
     return;
   }
 
@@ -1868,14 +1779,13 @@ video_check_hack_legacy_shift_mode7(struct video_struct* p_video) {
   video_framing_changed(p_video);
 }
 
-static void
-video_ula_write_ctrl(struct video_struct* p_video, uint8_t val) {
+static void video_ula_write_ctrl(struct video_struct *p_video, uint8_t val) {
   int new_flash;
   int new_clock_speed;
   int old_clock_speed;
   int new_is_teletext;
   int old_is_teletext;
-  struct render_struct* p_render = p_video->p_render;
+  struct render_struct *p_render = p_video->p_render;
 
   if (p_video->is_rendering_active) {
     video_advance_crtc_timing(p_video);
@@ -1906,19 +1816,15 @@ video_ula_write_ctrl(struct video_struct* p_video, uint8_t val) {
   render_set_flash(p_render, new_flash);
 
   /* NOTE: yes, the last two are repeated. */
-  render_set_cursor_segments(p_render,
-                             !!(val & 0x80),
-                             !!(val & 0x40),
-                             !!(val & 0x20),
-                             !!(val & 0x20));
+  render_set_cursor_segments(p_render, !!(val & 0x80), !!(val & 0x40),
+                             !!(val & 0x20), !!(val & 0x20));
 
   video_mode_updated(p_video);
 
   video_check_hack_legacy_shift_mode7(p_video);
 }
 
-static void
-video_ula_write_palette(struct video_struct* p_video, uint8_t val) {
+static void video_ula_write_palette(struct video_struct *p_video, uint8_t val) {
   uint8_t index = (val >> 4);
 
   val = (val & 0x0F);
@@ -1936,8 +1842,7 @@ video_ula_write_palette(struct video_struct* p_video, uint8_t val) {
   render_set_physical_color(p_video->p_render, index, val);
 }
 
-void
-video_ula_write(struct video_struct* p_video, uint8_t addr, uint8_t val) {
+void video_ula_write(struct video_struct *p_video, uint8_t addr, uint8_t val) {
   uint8_t index;
   uint8_t tmp;
   uint32_t pixel;
@@ -1980,32 +1885,27 @@ video_ula_write(struct video_struct* p_video, uint8_t addr, uint8_t val) {
   }
 }
 
-uint64_t
-video_ula_write_ctrl_with_countdown(struct video_struct* p_video,
-                                    uint8_t addr,
-                                    uint8_t val,
-                                    uint64_t countdown) {
-  struct timing_struct* p_timing = p_video->p_timing;
-  (void) addr;
+uint64_t video_ula_write_ctrl_with_countdown(struct video_struct *p_video,
+                                             uint8_t addr, uint8_t val,
+                                             uint64_t countdown) {
+  struct timing_struct *p_timing = p_video->p_timing;
+  (void)addr;
   timing_sync_countdown(p_timing, (countdown + 1));
   video_ula_write_ctrl(p_video, val);
   countdown = timing_advance_time_delta(p_timing, 1);
   return countdown;
 }
 
-void
-video_ula_write_palette_with_countdown(struct video_struct* p_video,
-                                       uint8_t addr,
-                                       uint8_t val,
-                                       uint64_t countdown) {
-  struct timing_struct* p_timing = p_video->p_timing;
-  (void) addr;
+void video_ula_write_palette_with_countdown(struct video_struct *p_video,
+                                            uint8_t addr, uint8_t val,
+                                            uint64_t countdown) {
+  struct timing_struct *p_timing = p_video->p_timing;
+  (void)addr;
   timing_sync_countdown(p_timing, (countdown + 1));
   video_ula_write_palette(p_video, val);
 }
 
-uint8_t
-video_crtc_read(struct video_struct* p_video, uint8_t addr) {
+uint8_t video_crtc_read(struct video_struct *p_video, uint8_t addr) {
   uint8_t reg;
 
   assert(addr < 2);
@@ -2040,8 +1940,7 @@ video_crtc_read(struct video_struct* p_video, uint8_t addr) {
   return 0;
 }
 
-static void
-video_update_cursor_disabled(struct video_struct* p_video) {
+static void video_update_cursor_disabled(struct video_struct *p_video) {
   int cursor_disabled = 0;
   if ((p_video->crtc_registers[k_crtc_reg_cursor_start] & 0x60) == 0x20) {
     cursor_disabled = 1;
@@ -2052,16 +1951,13 @@ video_update_cursor_disabled(struct video_struct* p_video) {
   p_video->cursor_disabled = cursor_disabled;
 }
 
-void
-video_crtc_write_address(struct video_struct* p_video,
-                         uint8_t addr,
-                         uint8_t val) {
-  (void) addr;
+void video_crtc_write_address(struct video_struct *p_video, uint8_t addr,
+                              uint8_t val) {
+  (void)addr;
   p_video->crtc_address_register = val;
 }
 
-static void
-video_crtc_write_value(struct video_struct* p_video, uint8_t val) {
+static void video_crtc_write_value(struct video_struct *p_video, uint8_t val) {
   uint8_t reg;
   uint64_t ticks;
   uint8_t mask = 0xFF;
@@ -2082,21 +1978,16 @@ video_crtc_write_value(struct video_struct* p_video, uint8_t val) {
   /* R0 */
   case k_crtc_reg_horiz_total:
     if ((val != 63) && (val != 127)) {
-      log_do_log_max_count(&p_video->log_count_horiz_total,
-                           k_log_video,
-                           k_log_unusual,
-                           "horizontal total: %u",
-                           val);
+      log_do_log_max_count(&p_video->log_count_horiz_total, k_log_video,
+                           k_log_unusual, "horizontal total: %u", val);
     }
     break;
   /* R3 */
   case k_crtc_reg_sync_width:
     hsync_pulse_width = (val & 0xF);
     if ((hsync_pulse_width != 8) && (hsync_pulse_width != 4)) {
-      log_do_log_max_count(&p_video->log_count_hsync_width,
-                           k_log_video,
-                           k_log_unusual,
-                           "hsync pulse width: %u",
+      log_do_log_max_count(&p_video->log_count_hsync_width, k_log_video,
+                           k_log_unusual, "hsync pulse width: %u",
                            hsync_pulse_width);
     }
     vsync_pulse_width = (val >> 4);
@@ -2104,10 +1995,8 @@ video_crtc_write_value(struct video_struct* p_video, uint8_t val) {
       vsync_pulse_width = 16;
     }
     if (vsync_pulse_width != 2) {
-      log_do_log_max_count(&p_video->log_count_vsync_width,
-                           k_log_video,
-                           k_log_unusual,
-                           "vsync pulse width: %u",
+      log_do_log_max_count(&p_video->log_count_vsync_width, k_log_video,
+                           k_log_unusual, "vsync pulse width: %u",
                            vsync_pulse_width);
     }
     break;
@@ -2176,8 +2065,8 @@ video_crtc_write_value(struct video_struct* p_video, uint8_t val) {
 
   switch (reg) {
   case k_crtc_reg_horiz_total:
-    p_video->half_r0 = ((p_video->crtc_registers[k_crtc_reg_horiz_total] + 1) /
-                        2);
+    p_video->half_r0 =
+        ((p_video->crtc_registers[k_crtc_reg_horiz_total] + 1) / 2);
     break;
   case k_crtc_reg_sync_width:
     p_video->hsync_pulse_width = hsync_pulse_width;
@@ -2225,7 +2114,7 @@ video_crtc_write_value(struct video_struct* p_video, uint8_t val) {
      * helps avoid headaches when CRTC registers are half-way programmed
      * from MODE7 -> non-MODE7.
      */
-     p_video->scanline_counter &= ~1;
+    p_video->scanline_counter &= ~1;
   }
 
   if (reg == k_crtc_reg_vert_sync_position) {
@@ -2248,8 +2137,7 @@ video_crtc_write_value(struct video_struct* p_video, uint8_t val) {
   video_check_hack_legacy_shift_mode7(p_video);
 }
 
-void
-video_crtc_write(struct video_struct* p_video, uint8_t addr, uint8_t val) {
+void video_crtc_write(struct video_struct *p_video, uint8_t addr, uint8_t val) {
   if (addr == k_crtc_addr_reg) {
     video_crtc_write_address(p_video, 0, val);
   } else {
@@ -2258,41 +2146,35 @@ video_crtc_write(struct video_struct* p_video, uint8_t addr, uint8_t val) {
   }
 }
 
-uint64_t
-video_crtc_write_value_with_countdown(struct video_struct* p_video,
-                                      uint8_t addr,
-                                      uint8_t val,
-                                      uint64_t countdown) {
-  struct timing_struct* p_timing = p_video->p_timing;
-  (void) addr;
+uint64_t video_crtc_write_value_with_countdown(struct video_struct *p_video,
+                                               uint8_t addr, uint8_t val,
+                                               uint64_t countdown) {
+  struct timing_struct *p_timing = p_video->p_timing;
+  (void)addr;
   timing_sync_countdown(p_timing, countdown);
   video_crtc_write_value(p_video, val);
   countdown = timing_get_countdown(p_timing);
   return countdown;
 }
 
-uint8_t
-video_get_ula_control(struct video_struct* p_video) {
+uint8_t video_get_ula_control(struct video_struct *p_video) {
   return p_video->video_ula_control;
 }
 
-void
-video_set_ula_control(struct video_struct* p_video, uint8_t val) {
+void video_set_ula_control(struct video_struct *p_video, uint8_t val) {
   video_ula_write(p_video, k_ula_addr_control, val);
 }
 
-void
-video_get_ula_full_palette(struct video_struct* p_video,
-                           uint8_t* p_values) {
+void video_get_ula_full_palette(struct video_struct *p_video,
+                                uint8_t *p_values) {
   size_t i;
   for (i = 0; i < 16; ++i) {
     p_values[i] = p_video->ula_palette[i];
   }
 }
 
-void
-video_set_ula_full_palette(struct video_struct* p_video,
-                           const uint8_t* p_values) {
+void video_set_ula_full_palette(struct video_struct *p_video,
+                                const uint8_t *p_values) {
   size_t i;
   for (i = 0; i < 16; ++i) {
     uint8_t val = p_values[i] & 0x0f;
@@ -2301,39 +2183,32 @@ video_set_ula_full_palette(struct video_struct* p_video,
   }
 }
 
-void
-video_get_crtc_registers(struct video_struct* p_video,
-                         uint8_t* p_values) {
+void video_get_crtc_registers(struct video_struct *p_video, uint8_t *p_values) {
   uint32_t i;
   for (i = 0; i < k_video_crtc_num_registers; ++i) {
     p_values[i] = p_video->crtc_registers[i];
   }
 }
 
-void
-video_set_crtc_registers(struct video_struct* p_video,
-                         const uint8_t* p_values) {
+void video_set_crtc_registers(struct video_struct *p_video,
+                              const uint8_t *p_values) {
   uint32_t i;
   for (i = 0; i < k_video_crtc_num_registers; ++i) {
     p_video->crtc_registers[i] = p_values[i];
   }
 }
 
-void
-video_get_crtc_state(struct video_struct* p_video,
-                     uint8_t* p_horiz_counter,
-                     uint8_t* p_scanline_counter,
-                     uint8_t* p_vert_counter,
-                     uint16_t* p_address_counter,
-                     uint64_t* p_crtc_frames,
-                     int* p_is_in_vert_adjust,
-                     int* p_is_in_dummy_raster) {
+void video_get_crtc_state(struct video_struct *p_video,
+                          uint8_t *p_horiz_counter, uint8_t *p_scanline_counter,
+                          uint8_t *p_vert_counter, uint16_t *p_address_counter,
+                          uint64_t *p_crtc_frames, int *p_is_in_vert_adjust,
+                          int *p_is_in_dummy_raster) {
   video_advance_crtc_timing(p_video);
 
   *p_horiz_counter = p_video->horiz_counter;
   *p_scanline_counter = p_video->scanline_counter;
   *p_vert_counter = p_video->vert_counter;
-  *p_address_counter = (uint16_t) p_video->address_counter;
+  *p_address_counter = (uint16_t)p_video->address_counter;
   *p_crtc_frames = p_video->crtc_frames;
   *p_is_in_vert_adjust = p_video->is_in_vert_adjust;
   *p_is_in_dummy_raster = p_video->in_dummy_raster;

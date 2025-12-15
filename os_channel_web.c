@@ -71,6 +71,7 @@ void os_channel_write(intptr_t handle, const void *p_buffer, uint32_t size) {
   // Debug logging: log first byte of write every once in a while
   // or just log that a write happened.
   // Assuming 50Hz, this might be spammy, so conditionalize.
+  /*
   static int write_count = 0;
   write_count++;
   if ((write_count % 100) == 0) {
@@ -78,6 +79,7 @@ void os_channel_write(intptr_t handle, const void *p_buffer, uint32_t size) {
     printf("Channel Write: %d bytes, Type %d, Head %d, Tail %d\n", size,
            msg_type, p_channel->head, p_channel->tail);
   }
+  */
 
   for (i = 0; i < size; ++i) {
     uint32_t next_head = (p_channel->head + 1) % p_channel->size;
