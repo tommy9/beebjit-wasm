@@ -48,7 +48,7 @@ int os_sound_init(struct os_sound_struct *p_sound) {
   SDL_zero(want);
   want.freq = p_sound->sample_rate;
   want.format = AUDIO_S16SYS;
-  want.channels = 2;
+  want.channels = 1;
   want.samples = p_sound->buffer_size;
 
   p_sound->device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
@@ -75,5 +75,5 @@ uint32_t os_sound_get_period_size(struct os_sound_struct *p_sound) {
 
 void os_sound_write(struct os_sound_struct *p_sound, int16_t *p_frames,
                     uint32_t num_frames) {
-  SDL_QueueAudio(p_sound->device, p_frames, num_frames * 4);
+  SDL_QueueAudio(p_sound->device, p_frames, num_frames * 2);
 }

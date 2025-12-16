@@ -2030,6 +2030,9 @@ struct bbc_struct *bbc_create(int mode, int is_master, int has_sideways_ram,
     externally_clocked_adc = 0;
     synchronous_sound = 1;
   }
+#ifdef __EMSCRIPTEN__
+  synchronous_sound = 1;
+#endif
 
   p_timing = timing_create(cpu_scale_factor);
   if (util_has_option(p_log_flags, "perf:timer")) {
@@ -2644,7 +2647,9 @@ void bbc_run_slice(struct bbc_struct *p_bbc, uint64_t cycles) {
     p_bbc->thread_allocated = 1;
     p_bbc->running = 1;
     /* Force fast mode to avoid sleeping in callbacks */
+#ifndef __EMSCRIPTEN__
     bbc_set_fast_flag(p_bbc, 1);
+#endif
   }
 
   /* Set a stop timer to force return after 'cycles' */

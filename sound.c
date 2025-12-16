@@ -24,7 +24,7 @@ enum {
 
 struct sound_struct {
   /* Underylying driver. */
-  struct os_sound_struct* p_driver;
+  struct os_sound_struct *p_driver;
 
   /* Configuration. */
   int synchronous;
@@ -41,10 +41,10 @@ struct sound_struct {
   /* Internal state. */
   int thread_running;
   int do_exit;
-  struct os_thread_struct* p_thread_sound;
-  int16_t* p_driver_frames;
+  struct os_thread_struct *p_thread_sound;
+  int16_t *p_driver_frames;
   uint32_t driver_buffer_index;
-  int16_t* p_sn_frames;
+  int16_t *p_sn_frames;
 
   /* Resampling. */
   double accumulated_value;
@@ -63,8 +63,8 @@ struct sound_struct {
   uint8_t latched_bits;
 
   /* Timing. */
-  struct timing_struct* p_timing;
-  struct os_time_sleeper* p_sleeper;
+  struct timing_struct *p_timing;
+  struct os_time_sleeper *p_sleeper;
   uint64_t prev_system_ticks;
   uint32_t sn_frames_filled;
   uint64_t last_sound_driver_wakeup_time;
@@ -73,19 +73,16 @@ struct sound_struct {
   uint32_t target_latency;
 };
 
-static void
-sound_fill_sn76489_buffer(struct sound_struct* p_sound,
-                          uint32_t num_frames,
-                          int16_t* p_volumes,
-                          uint16_t* p_periods,
-                          uint16_t noise_rng,
-                          int noise_type) {
+static void sound_fill_sn76489_buffer(struct sound_struct *p_sound,
+                                      uint32_t num_frames, int16_t *p_volumes,
+                                      uint16_t *p_periods, uint16_t noise_rng,
+                                      int noise_type) {
   uint32_t i;
   uint8_t channel;
 
-  int16_t* p_sn_frames = p_sound->p_sn_frames;
-  uint16_t* p_counters = &p_sound->counter[0];
-  uint8_t* p_outputs = &p_sound->output[0];
+  int16_t *p_sn_frames = p_sound->p_sn_frames;
+  uint16_t *p_counters = &p_sound->counter[0];
+  uint8_t *p_outputs = &p_sound->output[0];
   uint32_t sn_frames_filled = p_sound->sn_frames_filled;
   int16_t volume_silence = p_sound->volume_silence;
 
@@ -150,12 +147,11 @@ sound_fill_sn76489_buffer(struct sound_struct* p_sound,
   p_sound->sn_frames_filled += num_frames;
 }
 
-static uint32_t
-sound_resample_to_driver_buffer(struct sound_struct* p_sound) {
+static uint32_t sound_resample_to_driver_buffer(struct sound_struct *p_sound) {
   uint32_t sn_frames_index;
 
-  int16_t* p_driver_frames = p_sound->p_driver_frames;
-  int16_t* p_sn_frames = p_sound->p_sn_frames;
+  int16_t *p_driver_frames = p_sound->p_driver_frames;
+  int16_t *p_sn_frames = p_sound->p_sn_frames;
   double resample_count = p_sound->sn_frames_per_driver_frame;
   uint32_t num_sn_frames = p_sound->sn_frames_filled;
   uint32_t driver_buffer_size = p_sound->driver_buffer_size;
@@ -171,8 +167,7 @@ sound_resample_to_driver_buffer(struct sound_struct* p_sound) {
    * so even the splitting of the border sample value into fractions is
    * important.
    */
-  for (sn_frames_index = 0;
-       (sn_frames_index < num_sn_frames);
+  for (sn_frames_index = 0; (sn_frames_index < num_sn_frames);
        ++sn_frames_index) {
     double leftover;
     double this_sample_value = p_sn_frames[sn_frames_index];
@@ -208,26 +203,20 @@ sound_resample_to_driver_buffer(struct sound_struct* p_sound) {
   return num_driver_frames_written;
 }
 
-static void
-sound_direct_write_driver_frames(struct sound_struct* p_sound,
-                                 int16_t* p_volumes,
-                                 uint16_t* p_periods,
-                                 uint16_t noise_rng,
-                                 int noise_type,
-                                 uint32_t num_frames) {
+static void sound_direct_write_driver_frames(struct sound_struct *p_sound,
+                                             int16_t *p_volumes,
+                                             uint16_t *p_periods,
+                                             uint16_t noise_rng, int noise_type,
+                                             uint32_t num_frames) {
   uint32_t num_driver_frames;
-  int16_t* p_driver_frames = p_sound->p_driver_frames;
+  int16_t *p_driver_frames = p_sound->p_driver_frames;
   double num_sn_frames;
 
   num_sn_frames = (num_frames * p_sound->sn_frames_per_driver_frame);
 
   p_sound->sn_frames_filled = 0;
-  sound_fill_sn76489_buffer(p_sound,
-                            (uint32_t) num_sn_frames,
-                            p_volumes,
-                            p_periods,
-                            noise_rng,
-                            noise_type);
+  sound_fill_sn76489_buffer(p_sound, (uint32_t)num_sn_frames, p_volumes,
+                            p_periods, noise_rng, noise_type);
 
   p_sound->driver_buffer_index = 0;
   num_driver_frames = sound_resample_to_driver_buffer(p_sound);
@@ -246,20 +235,19 @@ sound_direct_write_driver_frames(struct sound_struct* p_sound,
   os_sound_write(p_sound->p_driver, p_driver_frames, num_driver_frames);
 }
 
-static void*
-sound_play_thread(void* p) {
+static void *sound_play_thread(void *p) {
   int16_t volume[4];
   uint16_t period[4];
 
-  struct sound_struct* p_sound = (struct sound_struct*) p;
+  struct sound_struct *p_sound = (struct sound_struct *)p;
   uint32_t period_frames = p_sound->driver_period_size;
 
   /* We read these but the main thread writes them. */
-  volatile int* p_do_exit = &p_sound->do_exit;
-  volatile int16_t* p_volume = &p_sound->volume[0];
-  volatile uint16_t* p_period = &p_sound->period[0];
-  volatile uint16_t* p_noise_rng = &p_sound->noise_rng;
-  volatile int* p_noise_type = &p_sound->noise_type;
+  volatile int *p_do_exit = &p_sound->do_exit;
+  volatile int16_t *p_volume = &p_sound->volume[0];
+  volatile uint16_t *p_period = &p_sound->period[0];
+  volatile uint16_t *p_noise_rng = &p_sound->noise_rng;
+  volatile int *p_noise_type = &p_sound->noise_type;
 
   while (!*p_do_exit) {
     uint32_t i;
@@ -269,26 +257,21 @@ sound_play_thread(void* p) {
       period[i] = p_period[i];
     }
 
-    sound_direct_write_driver_frames(p_sound,
-                                     volume,
-                                     period,
-                                     *p_noise_rng,
-                                     *p_noise_type,
-                                     period_frames);
+    sound_direct_write_driver_frames(p_sound, volume, period, *p_noise_rng,
+                                     *p_noise_type, period_frames);
   }
 
   return NULL;
 }
 
-struct sound_struct*
-sound_create(int synchronous,
-             struct timing_struct* p_timing,
-             struct bbc_options* p_options) {
+struct sound_struct *sound_create(int synchronous,
+                                  struct timing_struct *p_timing,
+                                  struct bbc_options *p_options) {
   uint32_t i;
   double volume_scale;
   int positive_silence;
 
-  struct sound_struct* p_sound = util_mallocz(sizeof(struct sound_struct));
+  struct sound_struct *p_sound = util_mallocz(sizeof(struct sound_struct));
 
   p_sound->p_timing = p_timing;
   p_sound->p_sleeper = os_time_create_sleeper();
@@ -304,12 +287,11 @@ sound_create(int synchronous,
   p_sound->driver_buffer_index = 0;
 
   p_sound->target_latency = 2000;
-  (void) util_get_u32_option(&p_sound->target_latency,
-                             p_options->p_opt_flags,
-                             "sound:latency=");
+  (void)util_get_u32_option(&p_sound->target_latency, p_options->p_opt_flags,
+                            "sound:latency=");
 
-  positive_silence = util_has_option(p_options->p_opt_flags,
-                                     "sound:positive-silence");
+  positive_silence =
+      util_has_option(p_options->p_opt_flags, "sound:positive-silence");
 
   volume_scale = 1.0;
   i = 16;
@@ -341,13 +323,12 @@ sound_create(int synchronous,
   return p_sound;
 }
 
-void
-sound_destroy(struct sound_struct* p_sound) {
+void sound_destroy(struct sound_struct *p_sound) {
   if (p_sound->thread_running) {
     assert(p_sound->p_driver != NULL);
     assert(!p_sound->do_exit);
     p_sound->do_exit = 1;
-    (void) os_thread_destroy(p_sound->p_thread_sound);
+    (void)os_thread_destroy(p_sound->p_thread_sound);
   }
   if (p_sound->p_driver_frames) {
     util_free(p_sound->p_driver_frames);
@@ -359,9 +340,8 @@ sound_destroy(struct sound_struct* p_sound) {
   util_free(p_sound);
 }
 
-void
-sound_set_driver(struct sound_struct* p_sound,
-                 struct os_sound_struct* p_driver) {
+void sound_set_driver(struct sound_struct *p_sound,
+                      struct os_sound_struct *p_driver) {
   uint32_t driver_buffer_size;
   uint32_t sample_rate;
   uint32_t sub_period_size;
@@ -385,33 +365,30 @@ sound_set_driver(struct sound_struct* p_sound,
   i = 1;
   while (1) {
     sub_period_size = ((p_sound->driver_period_size / i) + 1);
-    sub_period_time_us = (sub_period_size / (double) sample_rate * 1000000);
+    sub_period_time_us = (sub_period_size / (double)sample_rate * 1000000);
     if (sub_period_time_us <= p_sound->target_latency) {
       break;
     }
     i++;
   }
   p_sound->sub_period_size = sub_period_size;
-  log_do_log(k_log_audio,
-             k_log_info,
-             "sub-period size %"PRIu32" time %"PRIu32"us",
-             sub_period_size,
+  log_do_log(k_log_audio, k_log_info,
+             "sub-period size %" PRIu32 " time %" PRIu32 "us", sub_period_size,
              sub_period_time_us);
 
   /* sn76489 in the BBC ticks at 250kHz (8x divisor on main 2Mhz clock). */
-  p_sound->sn_frames_per_driver_frame = ((double) k_sound_clock_rate /
-                                         (double) sample_rate);
+  p_sound->sn_frames_per_driver_frame =
+      ((double)k_sound_clock_rate / (double)sample_rate);
   p_sound->sn_frames_per_driver_buffer_size =
       floor(driver_buffer_size * p_sound->sn_frames_per_driver_frame);
 
   p_sound->p_driver_frames = util_mallocz(driver_buffer_size * sizeof(int16_t));
-  p_sound->p_sn_frames = util_mallocz(
-      p_sound->sn_frames_per_driver_buffer_size * sizeof(int16_t));
+  p_sound->p_sn_frames =
+      util_mallocz(p_sound->sn_frames_per_driver_buffer_size * sizeof(int16_t));
 }
 
-void
-sound_start_playing(struct sound_struct* p_sound) {
-  struct os_sound_struct* p_driver = p_sound->p_driver;
+void sound_start_playing(struct sound_struct *p_sound) {
+  struct os_sound_struct *p_driver = p_sound->p_driver;
 
   if (p_driver == NULL) {
     return;
@@ -426,8 +403,7 @@ sound_start_playing(struct sound_struct* p_sound) {
   p_sound->thread_running = 1;
 }
 
-void
-sound_power_on_reset(struct sound_struct* p_sound) {
+void sound_power_on_reset(struct sound_struct *p_sound) {
   uint32_t i;
   int16_t volume_max = p_sound->volumes[0xf];
 
@@ -478,21 +454,18 @@ sound_power_on_reset(struct sound_struct* p_sound) {
   p_sound->prev_system_ticks = 0;
 }
 
-int
-sound_is_active(struct sound_struct* p_sound) {
+int sound_is_active(struct sound_struct *p_sound) {
   if (p_sound->p_driver == NULL) {
     return 0;
   }
   return 1;
 }
 
-int
-sound_is_synchronous(struct sound_struct* p_sound) {
+int sound_is_synchronous(struct sound_struct *p_sound) {
   return sound_is_active(p_sound) && p_sound->synchronous;
 }
 
-static void
-sound_advance_sn_timing(struct sound_struct* p_sound) {
+static void sound_advance_sn_timing(struct sound_struct *p_sound) {
   uint64_t prev_sn_ticks;
   uint64_t curr_sn_ticks;
   uint64_t delta_sn_ticks;
@@ -513,33 +486,29 @@ sound_advance_sn_timing(struct sound_struct* p_sound) {
     delta_sn_ticks = (sn_frames_per_driver_buffer_size - sn_frames_filled);
   }
 
-  sound_fill_sn76489_buffer(p_sound,
-                            delta_sn_ticks,
-                            &p_sound->volume[0],
-                            &p_sound->period[0],
-                            p_sound->noise_rng,
+  sound_fill_sn76489_buffer(p_sound, delta_sn_ticks, &p_sound->volume[0],
+                            &p_sound->period[0], p_sound->noise_rng,
                             p_sound->noise_type);
 
   p_sound->prev_system_ticks = curr_system_ticks;
 }
 
-void
-sound_tick(struct sound_struct* p_sound, uint64_t curr_time_us) {
+void sound_tick(struct sound_struct *p_sound, uint64_t curr_time_us) {
   uint32_t num_full_periods;
   uint32_t num_sub_periods;
   uint32_t num_write_frames;
   uint32_t num_leftover_frames;
   uint32_t driver_buffer_index;
-  int16_t* p_driver_frames;
+  int16_t *p_driver_frames;
 
-  struct os_sound_struct* p_driver = p_sound->p_driver;
+  struct os_sound_struct *p_driver = p_sound->p_driver;
   uint32_t driver_period_size = p_sound->driver_period_size;
   uint32_t sub_period_size = p_sound->sub_period_size;
 
   assert(sound_is_synchronous(p_sound));
 
   sound_advance_sn_timing(p_sound);
-  (void) sound_resample_to_driver_buffer(p_sound);
+  (void)sound_resample_to_driver_buffer(p_sound);
 
   driver_buffer_index = p_sound->driver_buffer_index;
   num_full_periods = (driver_buffer_index / driver_period_size);
@@ -552,9 +521,8 @@ sound_tick(struct sound_struct* p_sound, uint64_t curr_time_us) {
     p_sound->last_sound_driver_wakeup_time = os_time_get_us();
 
     num_leftover_frames = (driver_buffer_index - num_write_frames);
-    (void) memmove(p_driver_frames,
-                   (p_driver_frames + num_write_frames),
-                   (num_leftover_frames * sizeof(int16_t)));
+    (void)memmove(p_driver_frames, (p_driver_frames + num_write_frames),
+                  (num_leftover_frames * sizeof(int16_t)));
     p_sound->driver_buffer_index = num_leftover_frames;
     p_sound->current_sub_period = 0;
   }
@@ -564,20 +532,20 @@ sound_tick(struct sound_struct* p_sound, uint64_t curr_time_us) {
   if ((num_sub_periods > p_sound->current_sub_period) &&
       (p_sound->last_sound_driver_wakeup_time != 0)) {
     uint64_t sub_period_total_time_us = p_sound->last_sound_driver_wakeup_time;
-    double sub_period_time_us = ((double) sub_period_size /
-                                 p_sound->sample_rate *
-                                 1000000);
+    double sub_period_time_us =
+        ((double)sub_period_size / p_sound->sample_rate * 1000000);
     sub_period_total_time_us += (num_sub_periods * sub_period_time_us);
     if (sub_period_total_time_us > curr_time_us) {
       uint64_t delta_us = (sub_period_total_time_us - curr_time_us);
+#ifndef __EMSCRIPTEN__
       os_time_sleeper_sleep_us(p_sound->p_sleeper, delta_us);
+#endif
     }
     p_sound->current_sub_period = num_sub_periods;
   }
 }
 
-void
-sound_sn_write(struct sound_struct* p_sound, uint8_t value) {
+void sound_sn_write(struct sound_struct *p_sound, uint8_t value) {
   uint8_t command;
   uint8_t channel;
 
@@ -633,8 +601,8 @@ sound_sn_write(struct sound_struct* p_sound, uint8_t value) {
   }
 }
 
-static uint8_t
-sound_inverse_volume_lookup(struct sound_struct* p_sound, int16_t volume) {
+static uint8_t sound_inverse_volume_lookup(struct sound_struct *p_sound,
+                                           int16_t volume) {
   size_t i;
   for (i = 0; i < 16; ++i) {
     if (p_sound->volumes[i] == volume) {
@@ -645,16 +613,11 @@ sound_inverse_volume_lookup(struct sound_struct* p_sound, int16_t volume) {
   return 0;
 }
 
-void
-sound_get_state(struct sound_struct* p_sound,
-                uint8_t* p_volumes,
-                uint16_t* p_periods,
-                uint16_t* p_counters,
-                uint8_t* p_outputs,
-                uint8_t* p_last_channel,
-                int* p_noise_type,
-                uint8_t* p_noise_frequency,
-                uint16_t* p_noise_rng) {
+void sound_get_state(struct sound_struct *p_sound, uint8_t *p_volumes,
+                     uint16_t *p_periods, uint16_t *p_counters,
+                     uint8_t *p_outputs, uint8_t *p_last_channel,
+                     int *p_noise_type, uint8_t *p_noise_frequency,
+                     uint16_t *p_noise_rng) {
   size_t i;
   for (i = 0; i < 4; ++i) {
     p_volumes[i] = sound_inverse_volume_lookup(p_sound, p_sound->volume[i]);
@@ -669,16 +632,10 @@ sound_get_state(struct sound_struct* p_sound,
   *p_noise_rng = p_sound->noise_rng;
 }
 
-void
-sound_set_state(struct sound_struct* p_sound,
-                uint8_t* p_volumes,
-                uint16_t* p_periods,
-                uint16_t* p_counters,
-                uint8_t* p_outputs,
-                uint8_t last_channel,
-                int noise_type,
-                uint8_t noise_frequency,
-                uint16_t noise_rng) {
+void sound_set_state(struct sound_struct *p_sound, uint8_t *p_volumes,
+                     uint16_t *p_periods, uint16_t *p_counters,
+                     uint8_t *p_outputs, uint8_t last_channel, int noise_type,
+                     uint8_t noise_frequency, uint16_t noise_rng) {
   size_t i;
   for (i = 0; i < 4; ++i) {
     p_sound->volume[i] = p_sound->volumes[p_volumes[i]];
