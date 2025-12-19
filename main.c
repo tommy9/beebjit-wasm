@@ -104,6 +104,8 @@ static void web_main_loop(void) {
   int do_render_sync = 0;
   int do_clear = 0;
 
+  int pending_full_render = 0;
+
   do {
     /* Run a chunk of cycles.
      * 10000 cycles is 5ms of emulated time at 2MHz.
@@ -137,7 +139,7 @@ static void web_main_loop(void) {
         int do_ack_rendered = message.data[4];
 
         if (do_full_render) {
-          video_render_full_frame(g_p_video);
+          pending_full_render = 1;
         }
         if (do_clear_after_paint) {
           do_clear = 1;
@@ -153,6 +155,9 @@ static void web_main_loop(void) {
   } while ((emscripten_get_now() - start_work) < work_time_budget);
 
   if (do_render_sync) {
+    if (pending_full_render) {
+      video_render_full_frame(g_p_video);
+    }
     render_process_full_buffer(g_p_render);
     os_window_sync_buffer_to_screen(g_p_window);
 
