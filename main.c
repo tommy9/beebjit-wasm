@@ -104,16 +104,23 @@ static void web_main_loop(void) {
   int do_render_sync = 0;
   int do_clear = 0;
 
-  int pending_full_render = 0;
+  double pending_full_render = 0;
+  double last_video_time = s_last_time;
 
   do {
     /* Run a chunk of cycles.
      * 10000 cycles is 5ms of emulated time at 2MHz.
      * If interpreter is slow (4MHz), this takes 2.5ms real time.
      */
-    /* Tell video system that 5ms of emulated time is passing. */
-    if (g_p_video) {
-      video_apply_wall_time_delta(g_p_video, 5000);
+    /* Update video system with REAL TIME passed since last check.
+     * This drives VSYNC at 50Hz real time, regardless of emulation speed.
+     */
+    double loop_now = emscripten_get_now();
+    double video_delta_ms = loop_now - last_video_time;
+    if (g_p_video && video_delta_ms > 0.0) {
+      video_apply_wall_time_delta(g_p_video,
+                                  (uint64_t)(video_delta_ms * 1000.0));
+      last_video_time = loop_now;
     }
 
     bbc_run_slice(g_p_bbc, 10000);
