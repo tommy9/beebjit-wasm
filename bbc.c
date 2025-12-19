@@ -1633,6 +1633,11 @@ static void bbc_framebuffer_ready_callback(void *p, int do_full_render,
   if (!p_bbc->fast_flag) {
     do_wait_for_paint = 1;
   }
+#ifdef __EMSCRIPTEN__
+  /* On the web, we are single threaded and cannot block waiting for ourselves.
+   */
+  do_wait_for_paint = 0;
+#endif
 
   message.data[0] = k_message_vsync;
   message.data[1] = do_full_render;
