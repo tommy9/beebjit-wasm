@@ -145,6 +145,8 @@
 
   <span id='controls'>
     <span><input type="checkbox" id="resize">Resize canvas</span>
+    <span><input type="checkbox" id="fastMode" onchange="Module._set_web_fast_mode(this.checked ? 1 : 0)">Fast Mode
+      &nbsp;&nbsp;&nbsp;</span>
     <span><input type="checkbox" id="pointerLock" checked>Lock/hide mouse pointer &nbsp;&nbsp;&nbsp;</span>
     <span><input type="button" value="Fullscreen"
         onclick="Module.requestFullscreen(document.getElementById('pointerLock').checked, 

@@ -68,6 +68,13 @@ static struct os_window_struct *g_p_window = NULL;
 static struct os_poller_struct *g_p_poller = NULL;
 static struct render_struct *g_p_render = NULL;
 static struct video_struct *g_p_video = NULL;
+static int g_web_fast_mode = 0;
+
+EMSCRIPTEN_KEEPALIVE
+void set_web_fast_mode(int mode) {
+  g_web_fast_mode = mode;
+  log_do_log(k_log_misc, k_log_info, "Web fast mode: %d", mode);
+}
 
 static void web_main_loop(void) {
   /* Use emscripten's high resolution timer to drive variable time steps. */
@@ -107,59 +114,89 @@ static void web_main_loop(void) {
   double pending_full_render = 0;
   double last_video_time = s_last_time;
 
-  do {
-    /* Run a chunk of cycles.
-     * 10000 cycles is 5ms of emulated time at 2MHz.
-     * If interpreter is slow (4MHz), this takes 2.5ms real time.
-     */
-    /* Update video system with REAL TIME passed since last check.
-     * This drives VSYNC at 50Hz real time, regardless of emulation speed.
-     */
-    double loop_now = emscripten_get_now();
-    double video_delta_ms = loop_now - last_video_time;
-    if (g_p_video && video_delta_ms > 0.0) {
-      video_apply_wall_time_delta(g_p_video,
-                                  (uint64_t)(video_delta_ms * 1000.0));
-      last_video_time = loop_now;
-    }
+  /* Cycle accumulator for normal mode to handle fractional cycles/jitter */
+  static double s_cycle_debt = 0.0;
 
-    bbc_run_slice(g_p_bbc, 10000);
-    did_work = 1;
-
-    /* DRAIN MESSAGE QUEUE to prevent overflow */
-    os_poller_poll(g_p_poller);
-    if (os_poller_handle_triggered(g_p_poller, 0)) {
-      struct bbc_message message;
-      // Attempt read
-      bbc_client_receive_message(g_p_bbc, &message);
-
-      if (message.data[0] == k_message_exited) {
-        log_do_log(k_log_misc, k_log_info, "BBC exited");
-        emscripten_cancel_main_loop();
-        return;
+  if (g_web_fast_mode) {
+    /* FAST MODE: Run uncapped within time budget */
+    do {
+      if (g_p_video) {
+        /* Sync video to EMULATED time (fast forward) */
+        video_apply_wall_time_delta(g_p_video, 5000);
       }
+      bbc_run_slice(g_p_bbc, 10000);
+      did_work = 1;
 
-      if (message.data[0] == k_message_vsync) {
-        /* Accumulate render flags. */
-        int do_full_render = message.data[1];
-        int do_clear_after_paint = message.data[2];
-        int do_ack_rendered = message.data[4];
-
-        if (do_full_render) {
-          pending_full_render = 1;
+      /* DRAIN MESSAGE QUEUE */
+      os_poller_poll(g_p_poller);
+      if (os_poller_handle_triggered(g_p_poller, 0)) {
+        struct bbc_message message;
+        bbc_client_receive_message(g_p_bbc, &message);
+        if (message.data[0] == k_message_exited) {
+          log_do_log(k_log_misc, k_log_info, "BBC exited");
+          emscripten_cancel_main_loop();
+          return;
         }
-        if (do_clear_after_paint) {
-          do_clear = 1;
-        }
-        do_render_sync = 1;
-
-        if (do_ack_rendered) {
-          message.data[0] = k_message_render_done;
-          bbc_client_send_message(g_p_bbc, &message);
+        if (message.data[0] == k_message_vsync) {
+          if (message.data[1])
+            pending_full_render = 1;
+          if (message.data[2])
+            do_clear = 1;
+          do_render_sync = 1;
+          if (message.data[4]) {
+            message.data[0] = k_message_render_done;
+            bbc_client_send_message(g_p_bbc, &message);
+          }
         }
       }
+    } while ((emscripten_get_now() - start_work) < work_time_budget);
+
+  } else {
+    /* NORMAL MODE: Run at 2MHz synced to real time */
+    double cycles_to_run = (delta_ms * 2000.0) + s_cycle_debt;
+    /* Limit chunk size to avoid stutter if we fall behind */
+    if (cycles_to_run > 200000.0)
+      cycles_to_run = 200000.0;
+
+    while (cycles_to_run >= 10000.0) {
+      /* Update video to REAL time (throttles VSYNC to 50Hz) */
+      double loop_now = emscripten_get_now();
+      double video_delta_ms = loop_now - last_video_time;
+      if (g_p_video && video_delta_ms > 0.0) {
+        video_apply_wall_time_delta(g_p_video,
+                                    (uint64_t)(video_delta_ms * 1000.0));
+        last_video_time = loop_now;
+      }
+
+      bbc_run_slice(g_p_bbc, 10000);
+      cycles_to_run -= 10000.0;
+      did_work = 1;
+
+      /* DRAIN MESSAGE QUEUE */
+      os_poller_poll(g_p_poller);
+      if (os_poller_handle_triggered(g_p_poller, 0)) {
+        struct bbc_message message;
+        bbc_client_receive_message(g_p_bbc, &message);
+        if (message.data[0] == k_message_exited) {
+          log_do_log(k_log_misc, k_log_info, "BBC exited");
+          emscripten_cancel_main_loop();
+          return;
+        }
+        if (message.data[0] == k_message_vsync) {
+          if (message.data[1])
+            pending_full_render = 1;
+          if (message.data[2])
+            do_clear = 1;
+          do_render_sync = 1;
+          if (message.data[4]) {
+            message.data[0] = k_message_render_done;
+            bbc_client_send_message(g_p_bbc, &message);
+          }
+        }
+      }
     }
-  } while ((emscripten_get_now() - start_work) < work_time_budget);
+    s_cycle_debt = cycles_to_run;
+  }
 
   if (do_render_sync) {
     if (pending_full_render) {
