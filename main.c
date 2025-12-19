@@ -142,10 +142,6 @@ static void web_main_loop(void) {
 
   /* Process Input */
   os_window_process_events(g_p_window);
-
-  if ((frame_count % 60) == 0) {
-    printf("Web Loop: frame %d\n", frame_count);
-  }
 }
 #endif
 
