@@ -109,21 +109,6 @@
       max-height: 80vh;
     }
 
-    #output {
-      width: 100%;
-      height: 150px;
-      margin: 0 auto;
-      margin-top: 10px;
-      border-left: 0px;
-      border-right: 0px;
-      padding-left: 0px;
-      padding-right: 0px;
-      display: block;
-      background-color: black;
-      color: white;
-      font-family: 'Lucida Console', Monaco, monospace;
-      outline: none;
-    }
 
     .emscripten {
       padding-right: 0;
@@ -155,25 +140,18 @@
   </span>
 
   <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
-  <textarea id="output" rows="8"></textarea>
 
   <script type='text/javascript'>
     var statusElement = document.getElementById('status');
     var progressElement = document.getElementById('progress');
     var spinnerElement = document.getElementById('spinner');
     var canvasElement = document.getElementById('canvas');
-    var outputElement = document.getElementById('output');
 
     var Module = {
       print: (function () {
-        if (outputElement) outputElement.value = ''; // clear browser cache
         return function (text) {
           if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
           console.log(text);
-          if (outputElement) {
-            outputElement.value += text + "\n";
-            outputElement.scrollTop = outputElement.scrollHeight; // focus on bottom
-          }
         };
       })(),
       printErr: function (text) {

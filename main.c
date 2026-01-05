@@ -190,9 +190,9 @@ static void web_main_loop(void) {
           emscripten_cancel_main_loop();
           return;
         }
-        do_full_render = message.data[1];
-        do_clear_after_paint = message.data[2];
-        do_ack_rendered = message.data[4];
+        int do_full_render = message.data[1];
+        int do_clear_after_paint = message.data[2];
+        int do_ack_rendered = message.data[4];
 
         if (message.data[0] == k_message_vsync) {
           if (do_full_render)
