@@ -122,7 +122,7 @@ static void web_main_loop(void) {
     do {
       if (g_p_video) {
         /* Sync video to EMULATED time (fast forward) */
-        video_apply_wall_time_delta(g_p_video, 5000);
+        // video_apply_wall_time_delta(g_p_video, 5000);
       }
       bbc_run_slice(g_p_bbc, 10000);
       did_work = 1;
@@ -131,19 +131,27 @@ static void web_main_loop(void) {
       os_poller_poll(g_p_poller);
       if (os_poller_handle_triggered(g_p_poller, 0)) {
         struct bbc_message message;
+        int do_full_render;
+        int do_clear_after_paint;
+        int do_ack_rendered;
+
         bbc_client_receive_message(g_p_bbc, &message);
+        do_full_render = message.data[1];
+        do_clear_after_paint = message.data[2];
+        do_ack_rendered = message.data[4];
+
         if (message.data[0] == k_message_exited) {
           log_do_log(k_log_misc, k_log_info, "BBC exited");
           emscripten_cancel_main_loop();
           return;
         }
         if (message.data[0] == k_message_vsync) {
-          if (message.data[1])
+          if (do_full_render)
             pending_full_render = 1;
-          if (message.data[2])
+          if (do_clear_after_paint)
             do_clear = 1;
           do_render_sync = 1;
-          if (message.data[4]) {
+          if (do_ack_rendered) {
             message.data[0] = k_message_render_done;
             bbc_client_send_message(g_p_bbc, &message);
           }
@@ -182,13 +190,17 @@ static void web_main_loop(void) {
           emscripten_cancel_main_loop();
           return;
         }
+        do_full_render = message.data[1];
+        do_clear_after_paint = message.data[2];
+        do_ack_rendered = message.data[4];
+
         if (message.data[0] == k_message_vsync) {
-          if (message.data[1])
+          if (do_full_render)
             pending_full_render = 1;
-          if (message.data[2])
+          if (do_clear_after_paint)
             do_clear = 1;
           do_render_sync = 1;
-          if (message.data[4]) {
+          if (do_ack_rendered) {
             message.data[0] = k_message_render_done;
             bbc_client_send_message(g_p_bbc, &message);
           }
