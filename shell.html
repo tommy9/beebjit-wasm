@@ -103,10 +103,53 @@
       border: 0px none;
       background-color: black;
       image-rendering: pixelated;
-      max-width: 100%;
-      aspect-ratio: 4/3;
-      /* Default to a reasonable size but allow resize */
-      max-height: 80vh;
+      display: block;
+      margin: 0 auto;
+    }
+
+    #canvas-container:fullscreen {
+      width: 100vw;
+      height: 100vh;
+      background-color: black;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    /* While in fullscreen, we want the canvas to be able to scale 
+       but we let Browser.updateCanvasDimensions do the heavy lifting 
+       with its !important style overrides. We just ensure it doesn't overflow. */
+    #canvas-container:fullscreen #canvas {
+      max-width: 100vw;
+      max-height: 100vh;
+    }
+
+    #canvas-container:-webkit-full-screen {
+      width: 100vw;
+      height: 100vh;
+      background-color: black;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    #canvas-container:-webkit-full-screen #canvas {
+      max-width: 100vw;
+      max-height: 100vh;
+    }
+
+    #canvas-container:-moz-full-screen {
+      width: 100vw;
+      height: 100vh;
+      background-color: black;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    #canvas-container:-moz-full-screen #canvas {
+      max-width: 100vw;
+      max-height: 100vh;
     }
 
 
@@ -139,7 +182,11 @@
     </span>
   </span>
 
-  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+  <div class="emscripten_border">
+    <div id="canvas-container">
+      <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex=-1></canvas>
+    </div>
+  </div>
 
   <script type='text/javascript'>
     var statusElement = document.getElementById('status');
@@ -157,6 +204,34 @@
       printErr: function (text) {
         if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
         console.error(text);
+      },
+      originalWidth: 0,
+      originalHeight: 0,
+      requestFullscreen: function (lock, resize) {
+        var container = document.getElementById('canvas-container');
+        var canvas = Module.canvas;
+
+        // Capture original dimensions if not already captured
+        if (!Module.originalWidth) {
+          Module.originalWidth = canvas.width;
+          Module.originalHeight = canvas.height;
+        }
+
+        if (typeof Browser !== 'undefined') {
+          Browser.lockPointer = lock;
+          Browser.resizeCanvas = resize;
+          // Ensure Browser has the native dimensions
+          canvas.widthNative = Module.originalWidth;
+          canvas.heightNative = Module.originalHeight;
+        }
+
+        var requestFs = container.requestFullscreen || container.mozRequestFullScreen || container.webkitRequestFullscreen || container.msRequestFullscreen;
+        if (requestFs) {
+          requestFs.apply(container);
+          if (lock && canvas.requestPointerLock) {
+            canvas.requestPointerLock();
+          }
+        }
       },
       canvas: (function () {
         if (canvasElement) {
@@ -217,6 +292,41 @@
         if (text) Module.printErr('[post-exception status] ' + text);
       };
     };
+
+    function handleFullscreenChange() {
+      var canvas = Module.canvas;
+      var container = document.getElementById('canvas-container');
+      var isFullscreen = !!(document.fullscreenElement || document.webkitIsFullScreen || document.mozFullScreenElement || document.msFullscreenElement);
+
+      if (typeof Browser !== 'undefined') {
+        Browser.isFullscreen = isFullscreen;
+
+        // Use a small timeout to let the browser finish the layout transition
+        setTimeout(function () {
+          if (isFullscreen) {
+            if (Browser.resizeCanvas) {
+              Browser.setFullscreenCanvasSize();
+            } else {
+              Browser.updateCanvasDimensions(canvas, Module.originalWidth, Module.originalHeight);
+            }
+          } else {
+            if (Browser.resizeCanvas) {
+              // Restore original size if we were resizing
+              canvas.width = Module.originalWidth;
+              canvas.height = Module.originalHeight;
+              Browser.setWindowedCanvasSize();
+            } else {
+              Browser.updateCanvasDimensions(canvas, Module.originalWidth, Module.originalHeight);
+            }
+          }
+        }, 100);
+      }
+    }
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    document.addEventListener('mozfullscreenchange', handleFullscreenChange);
+    document.addEventListener('MSFullscreenChange', handleFullscreenChange);
   </script>
   {{{ SCRIPT }}}
 </body>
