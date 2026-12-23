@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BeebJIT WASM — BBC Micro</title>
+<link rel="stylesheet" href="./standalone.css?build=__BEEBJIT_API_BUILD__">
+</head>
+<body>
+<header class="page-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">B<span>›</span></span><div><h1>BeebJIT <span>WASM</span></h1><p>BBC Micro emulator</p></div></div>
+    <a class="test-link" href="./smoke.html">Run diagnostics <span aria-hidden="true">↗</span></a>
+</header>
+<main class="workspace">
+    <section class="machine" aria-label="Emulated computer">
+        <div class="screen-header"><div class="machine-label" id="machine-label">BBC Model B</div><div class="status"><span class="led" id="led"></span><span id="state">Loading</span></div></div>
+        <div class="screen-bezel">
+            <canvas id="screen" width="768" height="640" tabindex="0" aria-label="BBC Micro screen; click to send keyboard input"></canvas>
+        </div>
+        <div class="screen-footer">
+            <span id="focus-tip">Click the screen to type</span>
+            <span class="counter" id="counter">0.00 s · 0 cycles</span>
+        </div>
+        <div class="function-keys" aria-label="BBC function keys">
+            <button data-key="F0">f0</button><button data-key="F1">f1</button><button data-key="F2">f2</button><button data-key="F3">f3</button><button data-key="F4">f4</button><button data-key="F5">f5</button><button data-key="F6">f6</button><button data-key="F7">f7</button><button data-key="F8">f8</button><button data-key="F9">f9</button>
+            <button class="copy-key" data-key="Copy">Copy</button>
+        </div>
+        <div class="run-controls">
+            <button id="run" class="primary">Pause</button>
+            <button id="break">Break</button>
+            <button id="reset">Power reset</button>
+            <button id="autoboot">Boot disc</button>
+        </div>
+    </section>
+    <aside class="settings">
+        <section class="panel">
+            <h2>Machine</h2>
+            <label for="profile">Model</label>
+            <select id="profile">
+                <option value="B-no-GXR">BBC Model B</option>
+                <option value="B">BBC Model B + GXR</option>
+                <option value="Master">BBC Master 128</option>
+            </select>
+            <label for="backend">CPU engine</label>
+            <select id="backend"><option value="wasmjit">WASM JIT</option><option value="interp">Interpreter</option></select>
+            <label for="pace">Speed</label>
+            <select id="pace"><option value="realtime">Normal (2 MHz)</option><option value="fast">Fast (real-time keyboard &amp; clock)</option><option value="turbo-accurate">Turbo (cycle-accurate)</option></select>
+            <label for="layout">Keyboard layout</label>
+            <select id="layout"><option value="natural">Natural</option><option value="physical">BBC physical keys</option></select>
+            <div class="sound-row" id="sound-row" hidden><label for="sound">Sound</label><button id="sound">Enable</button></div>
+        </section>
+        <section class="panel drives">
+            <h2>Disc drives <span>SSD</span></h2>
+            <div class="drive" data-drive="0">
+                <div class="drive-header"><strong>Drive 0</strong><span class="drive-light"></span></div>
+                <div class="disc-name" id="disc-name-0">No disc mounted</div>
+                <label class="check"><input id="protect-0" type="checkbox" checked> Write protect next mount</label>
+                <div class="drive-buttons">
+                    <label class="mount-control">Mount…<input class="file" type="file" accept=".ssd,application/octet-stream" aria-label="Select drive 0 SSD"></label>
+                    <button data-action="blank">New SSD</button><button data-action="export" disabled>Export</button><button data-action="eject" disabled>Eject</button>
+                </div>
+            </div>
+            <div class="drive" data-drive="1">
+                <div class="drive-header"><strong>Drive 1</strong><span class="drive-light"></span></div>
+                <div class="disc-name" id="disc-name-1">No disc mounted</div>
+                <label class="check"><input id="protect-1" type="checkbox" checked> Write protect next mount</label>
+                <div class="drive-buttons">
+                    <label class="mount-control">Mount…<input class="file" type="file" accept=".ssd,application/octet-stream" aria-label="Select drive 1 SSD"></label>
+                    <button data-action="blank">New SSD</button><button data-action="export" disabled>Export</button><button data-action="eject" disabled>Eject</button>
+                </div>
+            </div>
+            <p class="help">Drop an SSD onto a drive or mount a file. Writable discs are session copies; export to save changes.</p>
+        </section>
+        <div id="message" class="message" role="status" aria-live="polite"></div>
+    </aside>
+</main>
+<footer>Powered by BeebJIT · Runs entirely in your browser</footer>
+<script type="module" src="./standalone.mjs?build=__BEEBJIT_API_BUILD__"></script>
+</body>
+</html>

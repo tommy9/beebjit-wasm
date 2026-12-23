@@ -2,8 +2,10 @@
 
 #include "util.h"
 
+#include <err.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 struct os_thread_struct {
   pthread_t thread;
@@ -32,3 +34,5 @@ intptr_t os_thread_destroy(struct os_thread_struct *p_thread_struct) {
 
   return (intptr_t)p_retval;
 }
+
+void os_exit(int exit_code) { exit(exit_code); }

@@ -659,9 +659,11 @@ main(int argc, const char* argv[]) {
   set_new_index(p_buf, 0x0900);
   emit_LDY(p_buf, k_imm, 0x10);
   emit_JSR(p_buf, 0x3000);
-  emit_INC(p_buf, k_abs, 0x3001);
+  emit_INC(p_buf, k_abs, 0x3002);
   emit_DEY(p_buf);
   emit_BNE(p_buf, -9);
+  emit_LDA(p_buf, k_imm, 0x90);
+  emit_STA(p_buf, k_abs, 0x3001);
   emit_LDX(p_buf, k_imm, 0x6F);     /* No abx page crossing. */
   emit_CYCLES_RESET(p_buf);
   emit_JSR(p_buf, 0x3000);
@@ -842,9 +844,11 @@ main(int argc, const char* argv[]) {
   set_new_index(p_buf, 0x0BC0);
   emit_LDY(p_buf, k_imm, 0x10);
   emit_JSR(p_buf, 0x3020);
-  emit_INC(p_buf, k_abs, 0x3021);
+  emit_INC(p_buf, k_abs, 0x3022);
   emit_DEY(p_buf);
   emit_BNE(p_buf, -9);
+  emit_LDA(p_buf, k_imm, 0x90);
+  emit_STA(p_buf, k_abs, 0x3021);
   emit_LDY(p_buf, k_imm, 0x6F);     /* No aby page crossing. */
   emit_CYCLES_RESET(p_buf);
   emit_JSR(p_buf, 0x3020);
@@ -1179,14 +1183,177 @@ main(int argc, const char* argv[]) {
   emit_REQUIRE_EQ(p_buf, 0x34);
   emit_JMP(p_buf, k_abs, 0xD000);
 
-  /* Exit sequence. */
+  /* Test T2 counting when it's supporting shifting. */
   set_new_index(p_buf, 0x1000);
+  emit_SEI(p_buf);
+  emit_LDA(p_buf, k_imm, 7);
+  emit_STA(p_buf, k_abs, 0xFE68);
+  emit_LDA(p_buf, k_imm, 2);
+  emit_STA(p_buf, k_abs, 0xFE69);
+  /* Continuous shift out at T2 rate. */
+  emit_LDA(p_buf, k_imm, 0x10);
+  emit_STA(p_buf, k_abs, 0xFE6B);
+  /* 3... 2... 1... */
+  emit_LDA(p_buf, k_abs, 0xFE68);
+  emit_STA(p_buf, k_abs, 0xC00);
+  /* 7... 6... 5... (HI=1) */
+  emit_LDA(p_buf, k_abs, 0xFE68);
+  emit_STA(p_buf, k_abs, 0xC01);
+  /* 2... */
+  emit_NOP(p_buf);
+  /* 1... 0... -1... (HI=0) */
+  emit_LDA(p_buf, k_abs, 0xFE68);
+  emit_NOP(p_buf);
+  /* 6... 5... 4... (HI=0) */
+  emit_LDX(p_buf, k_abs, 0xFE69);
+  emit_NOP(p_buf);
+  emit_NOP(p_buf);
+  /* 1... 0... -1... */
+  emit_LDY(p_buf, k_abs, 0xFE6D);
+  emit_STA(p_buf, k_abs, 0xC02);
+  emit_STX(p_buf, k_abs, 0xC03);
+  emit_STY(p_buf, k_abs, 0xC04);
+  emit_NOP(p_buf);
+  emit_NOP(p_buf);
+  emit_LDA(p_buf, k_imm, 100);
+  emit_STA(p_buf, k_abs, 0xFE69);
+  /* 7... 6... 5... */
+  emit_LDA(p_buf, k_abs, 0xFE69);
+  emit_STA(p_buf, k_abs, 0xC05);
+  emit_NOP(p_buf);
+  emit_NOP(p_buf);
+  /* 0... -1... 7... */
+  emit_LDA(p_buf, k_abs, 0xFE68);
+  emit_STA(p_buf, k_abs, 0xC06);
+  /* Finally, out of shift mode. */
+  emit_LDA(p_buf, k_imm, 0);
+  emit_STA(p_buf, k_abs, 0xFE6B);
+  /* 0... 255... 254... */
+  emit_LDA(p_buf, k_abs, 0xFE68);
+  emit_STA(p_buf, k_abs, 0xC07);
+
+  emit_LDA(p_buf, k_abs, 0xC00);
+  emit_REQUIRE_EQ(p_buf, 1);
+  emit_LDA(p_buf, k_abs, 0xC01);
+  emit_REQUIRE_EQ(p_buf, 5);
+  emit_LDA(p_buf, k_abs, 0xC02);
+  emit_REQUIRE_EQ(p_buf, 0xFF);
+  emit_LDA(p_buf, k_abs, 0xC03);
+  emit_REQUIRE_EQ(p_buf, 0x00);
+  emit_LDA(p_buf, k_abs, 0xC04);
+  emit_AND(p_buf, k_imm, 0x20);
+  emit_REQUIRE_EQ(p_buf, 0x20);
+  emit_LDA(p_buf, k_abs, 0xC05);
+  emit_REQUIRE_EQ(p_buf, 100);
+  emit_LDA(p_buf, k_abs, 0xC06);
+  emit_REQUIRE_EQ(p_buf, 7);
+  emit_LDA(p_buf, k_abs, 0xC07);
+  emit_REQUIRE_EQ(p_buf, 0xFE);
+  emit_JMP(p_buf, k_abs, 0xD0C0);
+
+  /* Test a timer set to 0xFFFF. There was a tricky to debug integer overflow
+   * during recent development.
+   */
+  set_new_index(p_buf, 0x10C0);
+  emit_SEI(p_buf);
+  emit_LDA(p_buf, k_imm, 0xFF);
+  emit_STA(p_buf, k_abs, 0xFE44);
+  emit_STA(p_buf, k_abs, 0xFE45);
+  emit_LDA(p_buf, k_imm, 0x88);
+  emit_STA(p_buf, k_abs, 0xFE48);
+  emit_STA(p_buf, k_abs, 0xFE49);
+  emit_LDA(p_buf, k_imm, 0x20);
+  emit_BIT(p_buf, k_abs, 0xFE4D);
+  emit_BEQ(p_buf, -5);
+  emit_LDA(p_buf, k_imm, 0x88);
+  emit_STA(p_buf, k_abs, 0xFE49);
+  emit_LDA(p_buf, k_imm, 0x20);
+  emit_BIT(p_buf, k_abs, 0xFE4D);
+  emit_BEQ(p_buf, -5);
+  emit_LDA(p_buf, k_abs, 0xFE4D);
+  emit_AND(p_buf, k_imm, 0x40);
+  emit_REQUIRE_EQ(p_buf, 0x40);
+  emit_JMP(p_buf, k_abs, 0xD100);
+
+  /* Test for assert going from pulse counting to shift mode. */
+  set_new_index(p_buf, 0x1100);
+  emit_LDA(p_buf, k_imm, 0x00);
+  emit_STA(p_buf, k_abs, 0xFE4B);
+  emit_LDA(p_buf, k_imm, 0x20);
+  emit_STA(p_buf, k_abs, 0xFE4B);
+  emit_LDA(p_buf, k_imm, 0x10);
+  emit_STA(p_buf, k_abs, 0xFE4B);
+  emit_JMP(p_buf, k_abs, 0xD140);
+
+  /* Test read-modify-write instructions hitting ROM: the ROM byte must be
+   * unchanged afterwards. This ROM runs without sideways RAM, so unlike
+   * test.rom these writes are compiled rather than sent to the interpreter,
+   * and exercise the JIT's ROM write handling (sideways ROM, OS ROM, and the
+   * $F000+ page that is inaccessible in the indirect read mapping).
+   */
+  set_new_index(p_buf, 0x1140);
+  emit_LDA(p_buf, k_abs, 0x8000);
+  emit_STA(p_buf, k_zpg, 0x20);
+  emit_INC(p_buf, k_abs, 0x8000);
+  emit_LDA(p_buf, k_abs, 0x8000);
+  emit_CMP(p_buf, k_zpg, 0x20);
+  emit_REQUIRE_ZF(p_buf, 1);
+  emit_LDA(p_buf, k_abs, 0xC000);
+  emit_STA(p_buf, k_zpg, 0x20);
+  emit_INC(p_buf, k_abs, 0xC000);
+  emit_LDA(p_buf, k_abs, 0xC000);
+  emit_CMP(p_buf, k_zpg, 0x20);
+  emit_REQUIRE_ZF(p_buf, 1);
+  emit_LDA(p_buf, k_abs, 0xF000);
+  emit_STA(p_buf, k_zpg, 0x20);
+  emit_INC(p_buf, k_abs, 0xF000);
+  emit_LDA(p_buf, k_abs, 0xF000);
+  emit_CMP(p_buf, k_zpg, 0x20);
+  emit_REQUIRE_ZF(p_buf, 1);
+  /* abs,X, with X loaded from memory so the optimizer can't know it. */
+  emit_LDA(p_buf, k_imm, 0x00);
+  emit_STA(p_buf, k_zpg, 0x21);
+  emit_LDX(p_buf, k_zpg, 0x21);
+  emit_LDA(p_buf, k_abs, 0xF000);
+  emit_STA(p_buf, k_zpg, 0x20);
+  emit_INC(p_buf, k_abx, 0xF000);
+  emit_LDA(p_buf, k_abs, 0xF000);
+  emit_CMP(p_buf, k_zpg, 0x20);
+  emit_REQUIRE_ZF(p_buf, 1);
+  /* Flags: INC of a $7F ROM byte sets N, INC of a $FF ROM byte sets Z. */
+  emit_INC(p_buf, k_abs, 0xD210);
+  emit_REQUIRE_NF(p_buf, 1);
+  emit_REQUIRE_ZF(p_buf, 0);
+  emit_INC(p_buf, k_abs, 0xD211);
+  emit_REQUIRE_ZF(p_buf, 1);
+  emit_REQUIRE_NF(p_buf, 0);
+  /* Same for abs,X into the $F000 page, X = 0 then X = 1, both unknown. */
+  emit_LDX(p_buf, k_zpg, 0x21);
+  emit_INC(p_buf, k_abx, 0xFB00);
+  emit_REQUIRE_NF(p_buf, 1);
+  emit_REQUIRE_ZF(p_buf, 0);
+  emit_INC(p_buf, k_zpg, 0x21);
+  emit_LDX(p_buf, k_zpg, 0x21);
+  emit_INC(p_buf, k_abx, 0xFB00);
+  emit_REQUIRE_ZF(p_buf, 1);
+  emit_REQUIRE_NF(p_buf, 0);
+  emit_LDA(p_buf, k_abs, 0xFB01);
+  emit_REQUIRE_EQ(p_buf, 0xFF);
+  emit_JMP(p_buf, k_abs, 0xD200);
+
+  /* Exit sequence. */
+  set_new_index(p_buf, 0x1200);
   emit_EXIT(p_buf);
+
+  /* Data bytes for the ROM RMW flag tests above. */
+  set_new_index(p_buf, 0x1210);
+  util_buffer_add_1b(p_buf, 0x7F);
+  util_buffer_add_1b(p_buf, 0xFF);
 
   /* Some program code that we copy to ROM at $E000 to RAM at $3000 */
   /* For testing dynamic operand of abx mode. */
   set_new_index(p_buf, 0x2000);
-  emit_LDA(p_buf, k_abx, 0x0080);
+  emit_LDA(p_buf, k_abx, 0x1000);
   emit_RTS(p_buf);
 
   /* For testing compile of invalidate opcode. */
@@ -1198,7 +1365,7 @@ main(int argc, const char* argv[]) {
 
   /* For testing dynamic operand of aby mode. */
   set_new_index(p_buf, 0x2020);
-  emit_LDA(p_buf, k_aby, 0x0080);
+  emit_LDA(p_buf, k_aby, 0x1000);
   emit_RTS(p_buf);
 
   /* Routine to arrange for an TIMER1 based IRQ at a specific time. */
@@ -1219,6 +1386,11 @@ main(int argc, const char* argv[]) {
   emit_LDA(p_buf, k_imm, 0x00);
   emit_STA(p_buf, k_abs, 0xFE45); /* T1CH: 0, timer starts, IFR cleared. */
   emit_RTS(p_buf);
+
+  /* Data bytes for the ROM RMW flag tests, in the $F000+ page. */
+  set_new_index(p_buf, 0x3B00);
+  util_buffer_add_1b(p_buf, 0x7F);
+  util_buffer_add_1b(p_buf, 0xFF);
 
   /* IRQ routine. */
   set_new_index(p_buf, 0x3F00);

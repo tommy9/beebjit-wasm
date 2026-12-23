@@ -14,6 +14,9 @@
 struct os_alloc_mapping {
   void *p_addr;
   size_t size;
+#ifdef BEEBJIT_WEB_API
+  int owns_mapping;
+#endif
 };
 
 #ifdef __EMSCRIPTEN__
@@ -191,6 +194,14 @@ struct os_alloc_mapping *os_alloc_get_mapping_from_handle(intptr_t handle,
     if (p_map == MAP_FAILED) {
       map_flags &= ~MAP_HUGETLB;
       p_map = mmap(p_addr, size, map_prot, map_flags, handle, offset);
+      /* MAP_HUGETLB needs pre-reserved pages (vm.nr_hugepages), which most
+       * systems don't have. Ask for transparent huge pages instead.
+       */
+      if (p_map != MAP_FAILED) {
+        if (madvise(p_map, size, MADV_HUGEPAGE) == 0) {
+          log_do_log(k_log_misc, k_log_info, "used MADV_HUGEPAGE");
+        }
+      }
     } else {
       log_do_log(k_log_misc, k_log_info, "used MAP_HUGETLB");
     }
@@ -215,6 +226,9 @@ struct os_alloc_mapping *os_alloc_get_mapping_from_handle(intptr_t handle,
 
   p_ret->p_addr = p_map;
   p_ret->size = size;
+#ifdef BEEBJIT_WEB_API
+  p_ret->owns_mapping = 1;
+#endif
 
   return p_ret;
 }
@@ -229,7 +243,12 @@ void os_alloc_free_mapping(struct os_alloc_mapping *p_mapping) {
   void *p_addr = p_mapping->p_addr;
   size_t size = p_mapping->size;
 
-#ifdef __EMSCRIPTEN__
+#ifdef BEEBJIT_WEB_API
+  if (p_mapping->owns_mapping && munmap(p_addr, size) != 0) {
+    util_bail("munmap failed");
+  }
+  (void)ret;
+#elif defined(__EMSCRIPTEN__)
   (void)ret;
   (void)p_addr;
   (void)size;

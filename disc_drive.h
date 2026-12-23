@@ -27,6 +27,9 @@ void disc_drive_power_on_reset(struct disc_drive_struct* p_drive);
 
 void disc_drive_add_disc(struct disc_drive_struct* p_drive,
                          struct disc_struct* p_disc);
+#ifdef BEEBJIT_WEB_API
+void disc_drive_web_replace(struct disc_drive_struct* p_drive, struct disc_struct* p_disc);
+#endif
 void disc_drive_cycle_disc(struct disc_drive_struct* p_drive);
 
 struct disc_struct* disc_drive_get_disc(struct disc_drive_struct* p_drive);

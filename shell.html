@@ -173,7 +173,7 @@
 
   <span id='controls'>
     <span><input type="checkbox" id="resize">Resize canvas</span>
-    <span><input type="checkbox" id="fastMode" onchange="Module._set_web_fast_mode(this.checked ? 1 : 0)">Fast Mode
+    <span><input type="checkbox" id="fastMode" disabled onchange="Module._set_web_fast_mode(this.checked ? 1 : 0); Module.canvas.focus()">Fast Mode
       &nbsp;&nbsp;&nbsp;</span>
     <span><input type="checkbox" id="pointerLock" checked>Lock/hide mouse pointer &nbsp;&nbsp;&nbsp;</span>
     <span><input type="button" value="Fullscreen"
@@ -195,6 +195,10 @@
     var canvasElement = document.getElementById('canvas');
 
     var Module = {
+      // Match the JS, WASM and data files to the built HTML after reload.
+      locateFile: function (path, prefix) {
+        return prefix + path + '?build=__BEEBJIT_BUILD_ID__';
+      },
       print: (function () {
         return function (text) {
           if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');

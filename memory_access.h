@@ -8,6 +8,10 @@ struct asm_uop;
 struct memory_access {
   uint8_t* p_mem_read;
   uint8_t* p_mem_write;
+#ifdef __EMSCRIPTEN__
+  /* Nonzero only for an immutable Model B ROM mapping. Never recycle. */
+  uint32_t wasm_rom_epoch;
+#endif
 
   void* p_callback_obj;
   int (*memory_is_always_ram)(void* p, uint16_t addr);

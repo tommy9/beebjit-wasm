@@ -1,0 +1,74 @@
+:root {
+    color-scheme: dark;
+    --bg:#14171b;--panel:#22262c;--raised:#30363e;--line:#3d444d;
+    --text:#f2efe5;--muted:#aeb6c1;--accent:#e8be70;--red:#d86b63;
+    font-family: system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    background:var(--bg);color:var(--text);
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh}
+button,select,input{font:inherit}
+button,select{color:var(--text);background:var(--raised);border:1px solid var(--line);border-radius:6px;padding:9px 12px;min-height:38px}
+button{cursor:pointer;font-weight:600;transition:background .12s,border-color .12s}
+button:not(:disabled):hover{background:#434b56;border-color:#727c89}
+button:disabled,select:disabled{opacity:.42;cursor:not-allowed}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button.primary{background:var(--accent);color:#171a1e;border-color:var(--accent);min-width:100px}
+button.primary:not(:disabled):hover{background:#f9d698}
+.page-header{max-width:1360px;margin:auto;padding:30px 32px 20px;display:flex;align-items:center;justify-content:space-between;gap:20px}
+.brand{display:flex;align-items:center;gap:13px}
+.brand-mark{display:flex;align-items:center;justify-content:center;width:45px;height:45px;border:1px solid #d9b371;border-radius:10px;background:#262319;color:var(--accent);font:bold 27px ui-monospace,monospace;letter-spacing:-3px}
+.brand-mark span{font-size:23px;margin-right:3px}
+h1{font-size:23px;font-weight:720;letter-spacing:-.5px;margin:0}
+h1 span{color:var(--accent);font-weight:500}
+.brand p{margin:2px 0 0;color:var(--muted);font-size:13px}
+.test-link{color:var(--muted);text-decoration:none;font-size:13px;white-space:nowrap}
+.test-link:hover{color:var(--accent)}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(275px,320px);gap:22px;align-items:start;max-width:1360px;margin:0 auto;padding:0 32px 15px}
+.machine{min-width:0;background:#25292e;border:1px solid #42474d;border-radius:13px;padding:17px 18px 18px;box-shadow:0 12px 35px #0004}
+.screen-header,.screen-footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.screen-header{margin:0 2px 14px}
+.machine-label{font-family:ui-monospace,monospace;font-weight:650;letter-spacing:.025em;font-size:15px}
+.status{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}
+.led,.drive-light{display:inline-block;width:9px;height:9px;border-radius:50%;background:#61676e;box-shadow:inset 0 0 0 1px #ffffff20}
+.led.on{background:#79c992;box-shadow:0 0 10px #79c99266}
+.led.error{background:var(--red)}
+.screen-bezel{background:#111315;border:1px solid #08090a;border-radius:9px;padding:12px;box-shadow:inset 0 2px 12px #0009;display:grid;place-items:center}
+canvas{display:block;background:#000;width:100%;height:auto;max-height:calc(100vh - 245px);min-height:0;object-fit:contain;image-rendering:pixelated;outline:none;border-radius:2px;cursor:text}
+canvas:focus-visible,canvas:focus{outline:2px solid #e8be70;outline-offset:4px}
+.screen-footer{padding:12px 3px;color:var(--muted);font-size:12px}
+.counter{font-variant-numeric:tabular-nums;white-space:nowrap}
+.function-keys{display:grid;grid-template-columns:repeat(10,minmax(0,1fr)) minmax(44px,1.4fr);gap:5px;margin:4px 0 13px}
+.function-keys button{padding:4px 2px;min-height:32px;font-family:ui-monospace,monospace;background:#563734;border-color:#774a46;color:#f4ddd7;font-size:12px}
+.function-keys button:not(:disabled):hover{background:#874c45}
+.function-keys .copy-key{background:#30363e;border-color:var(--line);color:var(--text)}
+.run-controls,.drive-buttons{display:flex;flex-wrap:wrap;gap:8px}
+.run-controls button{flex:1;white-space:nowrap}
+.settings{display:flex;flex-direction:column;gap:15px;min-width:0}
+.panel{border:1px solid var(--line);border-radius:11px;padding:18px;background:var(--panel)}
+.panel h2{font-size:15px;letter-spacing:.01em;font-weight:700;margin:0 0 16px;display:flex;align-items:center;justify-content:space-between}
+.panel h2 span{font:12px ui-monospace,monospace;color:var(--muted)}
+.panel>label{display:block;margin:13px 0 6px;color:var(--muted);font-size:12px;font-weight:550}
+.panel select{width:100%;padding:8px 10px;font-size:14px}
+.drive{padding:12px 0 15px;border-top:1px solid var(--line)}
+.drive+.drive{padding-top:15px}
+.drive-header{display:flex;justify-content:space-between;align-items:center;font-size:13px}
+.drive-light.on{background:#e4775d;box-shadow:0 0 8px #e4775d89}
+.disc-name{font:13px ui-monospace,monospace;color:var(--muted);margin:8px 0;overflow-wrap:anywhere}
+.check{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin:8px 0 12px}
+.check input{accent-color:var(--accent)}
+.drive-buttons button{font-size:12px;flex:1;padding:6px 7px;min-height:32px}
+.help{font-size:12px;color:var(--muted);line-height:1.5;margin:0}
+.message{font-size:13px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+.message.error{color:#ffc9c3;background:#532f2f;border:1px solid #8e5551;padding:12px;border-radius:8px}
+.sound-row:not([hidden]){display:flex;align-items:center;justify-content:space-between;padding-top:14px;color:var(--muted);font-size:12px}
+footer{max-width:1360px;margin:auto;padding:12px 32px 24px;color:#89919d;font-size:12px}
+@media(max-width:820px){.workspace{grid-template-columns:1fr;padding:0 16px}.page-header{padding:20px 16px}.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}.message{grid-column:1/-1}canvas{max-height:none}footer{padding:14px 16px}}
+@media(max-width:460px){.machine{padding:10px}.screen-bezel{padding:6px}.brand-mark{width:36px;height:36px}.brand h1{font-size:19px}.test-link{font-size:11px}.screen-footer{flex-wrap:wrap}.function-keys{gap:3px}.function-keys button{font-size:11px}.run-controls button{flex-basis:40%}}
+
+.mount-control{display:inline-flex;align-items:center;justify-content:center;position:relative;overflow:hidden;border:1px solid var(--line);border-radius:6px;background:var(--raised);padding:6px 7px;font-size:12px;font-weight:600;min-height:32px;flex:1;white-space:nowrap;cursor:pointer}
+.mount-control:hover{background:#434b56;border-color:#727c89}
+.mount-control:focus-within{outline:2px solid var(--accent);outline-offset:3px}
+.mount-control:has(input:disabled){opacity:.42;cursor:not-allowed}
+.file{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.drive.drag-over{outline:2px dashed var(--accent);outline-offset:5px;border-radius:5px}

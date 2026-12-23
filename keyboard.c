@@ -17,8 +17,7 @@ static const char *k_capture_header = "beebjit-capture";
 
 enum {
   k_keyboard_state_flag_down = 1,
-  k_keyboard_state_flag_pressed_not_released = 2,
-  k_keyboard_state_flag_unconsumed_press = 4,
+  k_keyboard_state_flag_unconsumed_press = 2,
 };
 
 enum {
@@ -55,6 +54,9 @@ struct keyboard_struct {
   uint32_t queue_pos;
 
   struct util_file *p_capture_file;
+  uint64_t capture_record_pos;
+  uint64_t capture_record_ticks;
+  uint8_t capture_record_num_keys;
   struct util_file *p_replay_file;
   char *p_capture_file_name;
   char *p_replay_file_name;
@@ -66,9 +68,8 @@ struct keyboard_struct {
   uint8_t replay_next_isdown[k_keyboard_queue_size];
   char replay_version[k_capture_version_len];
 
-  struct keyboard_state *p_virtual_keyboard;
-  struct keyboard_state *p_physical_keyboard;
-  struct keyboard_state *p_active;
+  struct keyboard_state *p_bbc_state;
+  struct keyboard_state *p_system_state;
   uint8_t keyboard_links;
   uint8_t remap[256];
 
@@ -386,22 +387,18 @@ static void keyboard_key_pressed(struct keyboard_state *p_state, uint8_t key) {
   int32_t row;
   int32_t col;
 
-  p_state->key_state[key] |= k_keyboard_state_flag_down;
-  if (!(p_state->key_state[key] & k_keyboard_state_flag_pressed_not_released)) {
-    p_state->key_state[key] |= (k_keyboard_state_flag_pressed_not_released |
-                                k_keyboard_state_flag_unconsumed_press);
+  if (!(p_state->key_state[key] & k_keyboard_state_flag_down)) {
+    p_state->key_state[key] |= k_keyboard_state_flag_unconsumed_press;
   }
+  p_state->key_state[key] |= k_keyboard_state_flag_down;
 
   if (p_state->key_state[k_keyboard_key_alt_left] &
       k_keyboard_state_flag_down) {
     /* Alt + key combos are for the emulator shell only, not the BBC. */
-    p_state->alt_key_state[key] |= k_keyboard_state_flag_down;
-    if (!(p_state->alt_key_state[key] &
-          k_keyboard_state_flag_pressed_not_released)) {
-      p_state->alt_key_state[key] |=
-          (k_keyboard_state_flag_pressed_not_released |
-           k_keyboard_state_flag_unconsumed_press);
+    if (!(p_state->alt_key_state[key] & k_keyboard_state_flag_down)) {
+      p_state->alt_key_state[key] |= k_keyboard_state_flag_unconsumed_press;
     }
+    p_state->alt_key_state[key] |= k_keyboard_state_flag_down;
     return;
   }
 
@@ -429,10 +426,8 @@ static void keyboard_key_released(struct keyboard_state *p_state, uint8_t key) {
   int32_t col;
   int was_pressed;
 
-  p_state->key_state[key] &= ~(k_keyboard_state_flag_down |
-                               k_keyboard_state_flag_pressed_not_released);
-  p_state->alt_key_state[key] &= ~(k_keyboard_state_flag_down |
-                                   k_keyboard_state_flag_pressed_not_released);
+  p_state->key_state[key] &= ~k_keyboard_state_flag_down;
+  p_state->alt_key_state[key] &= ~k_keyboard_state_flag_down;
 
   keyboard_bbc_key_to_rowcol(key, &row, &col);
   if ((row < 0) || (col < 0)) {
@@ -475,32 +470,66 @@ static void keyboard_log_keys(struct keyboard_struct *p_keyboard,
 }
 
 static void keyboard_capture_keys(struct keyboard_struct *p_keyboard,
-                                  int is_replay, uint8_t num_keys,
-                                  uint8_t *p_keys, uint8_t *p_is_downs) {
-  uint64_t time;
+                                  uint8_t num_keys, uint8_t *p_keys,
+                                  uint8_t *p_is_downs) {
+  uint64_t ticks;
+  uint8_t total_num_keys;
+  uint8_t merged_keys[256];
+  uint8_t merged_is_downs[256];
+  uint32_t i;
   struct util_file *p_capture_file = p_keyboard->p_capture_file;
-  struct util_file *p_replay_file = p_keyboard->p_replay_file;
 
-  assert(num_keys > 0);
+  if (num_keys == 0) {
+    util_bail("zero keys in keyboard_capture_keys");
+  }
 
-  if (p_capture_file == NULL) {
+  if (!keyboard_is_capturing(p_keyboard)) {
     return;
   }
 
-  /* If we're replaying, don't capture physical keyboard. */
-  if ((p_replay_file != NULL) && !is_replay) {
-    return;
+  ticks = timing_get_total_timer_ticks(p_keyboard->p_timing);
+
+  /* Merge records with zero delta time since the last record.
+   * This can happen in the debugger with keydown / keyup commands.
+   */
+  total_num_keys = 0;
+  if ((p_keyboard->capture_record_pos != 0) &&
+      (ticks == p_keyboard->capture_record_ticks)) {
+    uint64_t ret;
+    uint8_t num_existing_keys = p_keyboard->capture_record_num_keys;
+    util_file_seek(p_capture_file, (p_keyboard->capture_record_pos +
+                                    sizeof(ticks) + sizeof(total_num_keys)));
+    if ((num_keys + num_existing_keys) > 255) {
+      util_bail("replay: too many keys when merging records");
+    }
+    ret = util_file_read(p_capture_file, &merged_keys[0], num_existing_keys);
+    if (ret != num_existing_keys) {
+      util_bail("replay: cannot read existing record");
+    }
+    ret =
+        util_file_read(p_capture_file, &merged_is_downs[0], num_existing_keys);
+    if (ret != num_existing_keys) {
+      util_bail("replay: cannot read existing record");
+    }
+    total_num_keys = num_existing_keys;
+
+    util_file_seek(p_capture_file, p_keyboard->capture_record_pos);
   }
 
-  if (is_replay) {
-    assert(p_replay_file != NULL);
+  for (i = 0; i < num_keys; ++i) {
+    merged_keys[total_num_keys] = p_keys[i];
+    merged_is_downs[total_num_keys] = p_is_downs[i];
+    total_num_keys++;
   }
 
-  time = timing_get_total_timer_ticks(p_keyboard->p_timing);
-  util_file_write(p_capture_file, &time, sizeof(time));
-  util_file_write(p_capture_file, &num_keys, sizeof(num_keys));
-  util_file_write(p_capture_file, p_keys, num_keys);
-  util_file_write(p_capture_file, p_is_downs, num_keys);
+  p_keyboard->capture_record_pos = util_file_get_pos(p_capture_file);
+  p_keyboard->capture_record_ticks = ticks;
+  p_keyboard->capture_record_num_keys = total_num_keys;
+
+  util_file_write(p_capture_file, &ticks, sizeof(ticks));
+  util_file_write(p_capture_file, &total_num_keys, sizeof(total_num_keys));
+  util_file_write(p_capture_file, &merged_keys[0], total_num_keys);
+  util_file_write(p_capture_file, &merged_is_downs[0], total_num_keys);
   util_file_flush(p_capture_file);
 
   if (p_keyboard->log_replay) {
@@ -513,12 +542,16 @@ static void keyboard_read_replay_frame(struct keyboard_struct *p_keyboard) {
   uint64_t replay_next_time;
   uint64_t delta_time;
   uint8_t num_keys;
+  uint64_t curr_file_pos;
+  uint32_t i;
 
   struct util_file *p_file = p_keyboard->p_replay_file;
   struct timing_struct *p_timing = p_keyboard->p_timing;
   uint32_t replay_timer_id = p_keyboard->replay_timer_id;
   uint64_t time = timing_get_total_timer_ticks(p_timing);
   assert(p_file != NULL);
+
+  curr_file_pos = util_file_get_pos(p_file);
 
   ret = util_file_read(p_file, &replay_next_time, sizeof(replay_next_time));
   if (ret == 0) {
@@ -548,42 +581,58 @@ static void keyboard_read_replay_frame(struct keyboard_struct *p_keyboard) {
   if (ret != (num_keys * 2)) {
     util_bail("replay: file truncated reading keys");
   }
+  for (i = 0; i < num_keys; ++i) {
+    uint8_t is_down = p_keyboard->replay_next_isdown[i];
+    if (is_down > 1) {
+      util_bail("replay: bad isdown value");
+    }
+  }
 
   assert(timing_get_timer_value(p_timing, replay_timer_id) == 0);
   delta_time = (replay_next_time - time);
+  if ((delta_time == 0) && (curr_file_pos != k_capture_header_size)) {
+    util_bail("replay: zero delta time");
+  }
   (void)timing_set_timer_value(p_timing, replay_timer_id, delta_time);
 }
 
-static void keyboard_virtual_updated(struct keyboard_struct *p_keyboard) {
+static void keyboard_bbc_updated(struct keyboard_struct *p_keyboard) {
   if (p_keyboard->p_virtual_updated_callback != NULL) {
     p_keyboard->p_virtual_updated_callback(
         p_keyboard->p_virtual_updated_callback_object);
   }
 }
 
-static void keyboard_replay_timer_tick(void *p) {
-  uint8_t i;
+static void keyboard_apply_bbc_keys(struct keyboard_struct *p_keyboard,
+                                    uint32_t num_keys, uint8_t *p_keys,
+                                    uint8_t *p_isdowns) {
+  uint32_t i;
+  struct keyboard_state *p_bbc_state = p_keyboard->p_bbc_state;
 
+  for (i = 0; i < num_keys; ++i) {
+    uint8_t key = p_keys[i];
+    uint8_t isdown = p_isdowns[i];
+    if (isdown) {
+      keyboard_key_pressed(p_bbc_state, key);
+    } else {
+      keyboard_key_released(p_bbc_state, key);
+    }
+  }
+
+  keyboard_bbc_updated(p_keyboard);
+
+  keyboard_capture_keys(p_keyboard, num_keys, p_keys, p_isdowns);
+}
+
+static void keyboard_replay_timer_tick(void *p) {
   struct keyboard_struct *p_keyboard = (struct keyboard_struct *)p;
-  struct keyboard_state *p_state = p_keyboard->p_virtual_keyboard;
   uint8_t num_keys = p_keyboard->replay_next_num_keys;
 
   assert(p_keyboard->p_replay_file != NULL);
-  assert(p_keyboard->p_active == p_keyboard->p_virtual_keyboard);
   assert(num_keys > 0);
 
   if (num_keys > k_keyboard_queue_size) {
     util_bail("replay: too many keys");
-  }
-
-  for (i = 0; i < num_keys; ++i) {
-    uint8_t key = p_keyboard->replay_next_keys[i];
-    uint8_t isdown = p_keyboard->replay_next_isdown[i];
-    if (isdown) {
-      keyboard_key_pressed(p_state, key);
-    } else {
-      keyboard_key_released(p_state, key);
-    }
   }
 
   if (p_keyboard->log_replay) {
@@ -592,36 +641,12 @@ static void keyboard_replay_timer_tick(void *p) {
                       &p_keyboard->replay_next_isdown[0]);
   }
 
-  keyboard_virtual_updated(p_keyboard);
-
-  keyboard_capture_keys(p_keyboard, 1, num_keys,
-                        &p_keyboard->replay_next_keys[0],
-                        &p_keyboard->replay_next_isdown[0]);
+  keyboard_apply_bbc_keys(p_keyboard, num_keys,
+                          &p_keyboard->replay_next_keys[0],
+                          &p_keyboard->replay_next_isdown[0]);
 
   /* This finishes with the replay handle if we're at the end. */
   keyboard_read_replay_frame(p_keyboard);
-}
-
-static void
-keyboard_flip_virtual_to_physical(struct keyboard_struct *p_keyboard) {
-  /* This little dance is because when a replay is ending, we can't just drop
-   * to the physical keyboard as this can cause keyboard state discontinuities.
-   * For example, if rewinding to a time where a key was pressed (virtually),
-   * but not pressed physically, the emulated code would stop seeing a key
-   * press but without a key press event being recording to any capture log
-   * -- disaster.
-   * The simplest way to avoid tricky bugs is to just adopt the virtual
-   * keyboard state into the physical keyboard state. This leads to stuck-down
-   * keys but you just press them again.
-   */
-  struct keyboard_state *p_temp = p_keyboard->p_virtual_keyboard;
-  p_keyboard->p_virtual_keyboard = p_keyboard->p_physical_keyboard;
-  p_keyboard->p_physical_keyboard = p_temp;
-
-  p_keyboard->p_active = p_keyboard->p_physical_keyboard;
-
-  (void)memset(p_keyboard->p_virtual_keyboard, '\0',
-               sizeof(struct keyboard_state));
 }
 
 static void keyboard_rewind_timer_fired(void *p) {
@@ -632,7 +657,6 @@ static void keyboard_rewind_timer_fired(void *p) {
     if (timing_timer_is_running(p_timing, p_keyboard->replay_timer_id)) {
       keyboard_end_replay(p_keyboard);
     }
-    keyboard_flip_virtual_to_physical(p_keyboard);
   }
 
   (void)timing_stop_timer(p_timing, p_keyboard->rewind_timer_id);
@@ -649,15 +673,14 @@ struct keyboard_struct *keyboard_create(struct timing_struct *p_timing,
   struct keyboard_struct *p_keyboard =
       util_mallocz(sizeof(struct keyboard_struct));
 
-  p_keyboard->p_physical_keyboard = util_mallocz(sizeof(struct keyboard_state));
-  p_keyboard->p_virtual_keyboard = util_mallocz(sizeof(struct keyboard_state));
+  p_keyboard->p_system_state = util_mallocz(sizeof(struct keyboard_state));
+  p_keyboard->p_bbc_state = util_mallocz(sizeof(struct keyboard_state));
 
   p_keyboard->p_timing = p_timing;
   p_keyboard->p_lock = os_lock_create();
   p_keyboard->queue_pos = 0;
   p_keyboard->p_capture_file = NULL;
   p_keyboard->p_replay_file = NULL;
-  p_keyboard->p_active = p_keyboard->p_physical_keyboard;
 
   p_keyboard->replay_timer_id = timing_register_timer(
       p_timing, "keyboard_replay", keyboard_replay_timer_tick, p_keyboard);
@@ -688,8 +711,8 @@ void keyboard_destroy(struct keyboard_struct *p_keyboard) {
     util_free(p_keyboard->p_replay_file_name);
   }
   os_lock_destroy(p_keyboard->p_lock);
-  util_free(p_keyboard->p_physical_keyboard);
-  util_free(p_keyboard->p_virtual_keyboard);
+  util_free(p_keyboard->p_system_state);
+  util_free(p_keyboard->p_bbc_state);
   util_free(p_keyboard);
 }
 
@@ -716,17 +739,14 @@ void keyboard_power_on_reset(struct keyboard_struct *p_keyboard) {
   uint32_t i;
   uint8_t keyboard_links = p_keyboard->keyboard_links;
 
-  (void)memset(p_keyboard->p_virtual_keyboard, '\0',
-               sizeof(struct keyboard_state));
-  (void)memset(p_keyboard->p_physical_keyboard, '\0',
-               sizeof(struct keyboard_state));
+  (void)memset(p_keyboard->p_bbc_state, '\0', sizeof(struct keyboard_state));
+  (void)memset(p_keyboard->p_system_state, '\0', sizeof(struct keyboard_state));
 
   for (i = 0; i < 8; ++i) {
     int bit = (keyboard_links & 1);
     keyboard_links >>= 1;
     if (bit) {
-      p_keyboard->p_virtual_keyboard->bbc_keys[0][9 - i] = 1;
-      p_keyboard->p_physical_keyboard->bbc_keys[0][9 - i] = 1;
+      p_keyboard->p_bbc_state->bbc_keys[0][9 - i] = 1;
     }
   }
 }
@@ -746,6 +766,10 @@ void keyboard_set_capture_file_name(struct keyboard_struct *p_keyboard,
   (void)memcpy((buf + k_capture_version_offset), BEEBJIT_VERSION,
                strlen(BEEBJIT_VERSION));
   util_file_write(p_keyboard->p_capture_file, buf, sizeof(buf));
+
+  p_keyboard->capture_record_pos = 0;
+  p_keyboard->capture_record_ticks = 0;
+  p_keyboard->capture_record_num_keys = 0;
 }
 
 static void keyboard_start_file_replay(struct keyboard_struct *p_keyboard,
@@ -755,7 +779,6 @@ static void keyboard_start_file_replay(struct keyboard_struct *p_keyboard,
 
   assert(p_keyboard->p_replay_file == NULL);
   p_keyboard->p_replay_file = p_file;
-  p_keyboard->p_active = p_keyboard->p_virtual_keyboard;
 
   ret = util_file_read(p_file, buf, sizeof(buf));
   if (ret != sizeof(buf)) {
@@ -802,9 +825,12 @@ void keyboard_end_replay(struct keyboard_struct *p_keyboard) {
   char *p_replay_file_name = p_keyboard->p_replay_file_name;
   struct timing_struct *p_timing = p_keyboard->p_timing;
 
+  if (!keyboard_is_replaying(p_keyboard)) {
+    return;
+  }
+
   assert(p_replay_file != NULL);
   assert(p_replay_file_name != NULL);
-  assert(p_keyboard->p_active == p_keyboard->p_virtual_keyboard);
 
   (void)timing_stop_timer(p_timing, p_keyboard->replay_timer_id);
 
@@ -816,8 +842,6 @@ void keyboard_end_replay(struct keyboard_struct *p_keyboard) {
   if (timing_timer_is_running(p_timing, p_keyboard->rewind_timer_id)) {
     return;
   }
-
-  keyboard_flip_virtual_to_physical(p_keyboard);
 
   if (p_keyboard->p_set_fast_mode_callback) {
     p_keyboard->p_set_fast_mode_callback(
@@ -901,43 +925,43 @@ void keyboard_rewind(struct keyboard_struct *p_keyboard, uint64_t stop_cycles) {
 
 int keyboard_bbc_is_key_pressed(struct keyboard_struct *p_keyboard, uint8_t row,
                                 uint8_t col) {
-  return p_keyboard->p_active->bbc_keys[row][col];
+  return p_keyboard->p_bbc_state->bbc_keys[row][col];
 }
 
 int keyboard_bbc_is_key_column_pressed(struct keyboard_struct *p_keyboard,
                                        uint8_t col) {
-  uint8_t count = p_keyboard->p_active->bbc_keys_count_col[col];
+  uint8_t count = p_keyboard->p_bbc_state->bbc_keys_count_col[col];
   return (count > 0);
 }
 
 int keyboard_bbc_is_any_key_pressed(struct keyboard_struct *p_keyboard) {
-  uint8_t count = p_keyboard->p_active->bbc_keys_count;
+  uint8_t count = p_keyboard->p_bbc_state->bbc_keys_count;
   return (count > 0);
 }
 
-int keyboard_is_key_down(struct keyboard_struct *p_keyboard, uint8_t key) {
-  return keyboard_is_key_state_down(p_keyboard->p_active, key);
+int keyboard_bbc_is_key_down(struct keyboard_struct *p_keyboard, uint8_t key) {
+  return keyboard_is_key_state_down(p_keyboard->p_bbc_state, key);
 }
 
-int keyboard_consume_key_press(struct keyboard_struct *p_keyboard,
-                               uint8_t key) {
-  struct keyboard_state *p_state = p_keyboard->p_active;
+int keyboard_bbc_consume_key_press(struct keyboard_struct *p_keyboard,
+                                   uint8_t key) {
+  struct keyboard_state *p_bbc_state = p_keyboard->p_bbc_state;
   int ret =
-      !!(p_state->key_state[key] & k_keyboard_state_flag_unconsumed_press);
-  p_state->key_state[key] &= ~k_keyboard_state_flag_unconsumed_press;
+      !!(p_bbc_state->key_state[key] & k_keyboard_state_flag_unconsumed_press);
+  p_bbc_state->key_state[key] &= ~k_keyboard_state_flag_unconsumed_press;
 
   return ret;
 }
 
-int keyboard_consume_alt_key_press(struct keyboard_struct *p_keyboard,
-                                   uint8_t key) {
+int keyboard_system_consume_alt_key_press(struct keyboard_struct *p_keyboard,
+                                          uint8_t key) {
   /* NOTE: alt key activity always checks the physical keyboard only. This is
    * so that emulator keys work without tangling with the replay.
    */
-  struct keyboard_state *p_state = p_keyboard->p_physical_keyboard;
-  int ret =
-      !!(p_state->alt_key_state[key] & k_keyboard_state_flag_unconsumed_press);
-  p_state->alt_key_state[key] &= ~k_keyboard_state_flag_unconsumed_press;
+  struct keyboard_state *p_system_state = p_keyboard->p_system_state;
+  int ret = !!(p_system_state->alt_key_state[key] &
+               k_keyboard_state_flag_unconsumed_press);
+  p_system_state->alt_key_state[key] &= ~k_keyboard_state_flag_unconsumed_press;
 
   return ret;
 }
@@ -977,10 +1001,18 @@ void keyboard_system_key_released(struct keyboard_struct *p_keyboard,
   keyboard_put_key_in_queue(p_keyboard, key, 0);
 }
 
-static int keyboard_is_emulator_internal_key(struct keyboard_state *p_state,
-                                             uint8_t key) {
-  (void)p_state;
+void keyboard_bbc_key_pressed(struct keyboard_struct *p_keyboard, uint8_t key) {
+  uint8_t is_down = 1;
+  keyboard_apply_bbc_keys(p_keyboard, 1, &key, &is_down);
+}
 
+void keyboard_bbc_key_released(struct keyboard_struct *p_keyboard,
+                               uint8_t key) {
+  uint8_t is_down = 0;
+  keyboard_apply_bbc_keys(p_keyboard, 1, &key, &is_down);
+}
+
+static int keyboard_is_emulator_internal_key(uint8_t key) {
   if (key == k_keyboard_key_home) {
     /* Enter debugger. */
     return 1;
@@ -991,20 +1023,20 @@ static int keyboard_is_emulator_internal_key(struct keyboard_state *p_state,
   return 0;
 }
 
-static void keyboard_apply_physical_keys(struct keyboard_struct *p_keyboard,
-                                         uint8_t *p_keys, uint8_t *p_is_downs,
-                                         uint32_t num_keys) {
+static void keyboard_apply_system_keys(struct keyboard_struct *p_keyboard,
+                                       uint8_t *p_keys, uint8_t *p_is_downs,
+                                       uint32_t num_keys) {
   uint8_t filtered_keys[256];
   uint8_t filtered_is_downs[256];
   uint32_t i;
 
   uint32_t num_keys_filtered = 0;
-  struct keyboard_state *p_state = p_keyboard->p_physical_keyboard;
+  struct keyboard_state *p_system_state = p_keyboard->p_system_state;
 
   for (i = 0; i < num_keys; ++i) {
     uint8_t key = p_keys[i];
     uint8_t is_down = p_is_downs[i];
-    int curr_is_down = keyboard_is_key_state_down(p_state, key);
+    int curr_is_down = keyboard_is_key_state_down(p_system_state, key);
     int is_spurious = (is_down == curr_is_down);
 
     if (is_spurious) {
@@ -1012,12 +1044,12 @@ static void keyboard_apply_physical_keys(struct keyboard_struct *p_keyboard,
     }
 
     if (is_down) {
-      keyboard_key_pressed(p_state, key);
+      keyboard_key_pressed(p_system_state, key);
     } else {
-      keyboard_key_released(p_state, key);
+      keyboard_key_released(p_system_state, key);
     }
 
-    if (keyboard_is_emulator_internal_key(p_state, key)) {
+    if (keyboard_is_emulator_internal_key(key)) {
       continue;
     }
 
@@ -1030,12 +1062,13 @@ static void keyboard_apply_physical_keys(struct keyboard_struct *p_keyboard,
     return;
   }
 
-  keyboard_capture_keys(p_keyboard, 0, num_keys_filtered, filtered_keys,
-                        filtered_is_downs);
-
-  if (p_keyboard->p_active == p_keyboard->p_physical_keyboard) {
-    keyboard_virtual_updated(p_keyboard);
+  /* If we're replaying, system keys don't get pushed to the bbc keyboard. */
+  if (keyboard_is_replaying(p_keyboard)) {
+    return;
   }
+
+  keyboard_apply_bbc_keys(p_keyboard, num_keys_filtered, filtered_keys,
+                          filtered_is_downs);
 }
 
 void keyboard_read_queue(struct keyboard_struct *p_keyboard) {
@@ -1089,9 +1122,9 @@ void keyboard_read_queue(struct keyboard_struct *p_keyboard) {
       all_keys[i] = i;
       all_is_downs[i] = 0;
     }
-    keyboard_apply_physical_keys(p_keyboard, all_keys, all_is_downs, 256);
+    keyboard_apply_system_keys(p_keyboard, all_keys, all_is_downs, 256);
   } else {
-    keyboard_apply_physical_keys(p_keyboard, keys, is_downs, num_keys);
+    keyboard_apply_system_keys(p_keyboard, keys, is_downs, num_keys);
   }
 }
 

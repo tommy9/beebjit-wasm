@@ -10,6 +10,7 @@
 #include "keyboard.h"
 #include "log.h"
 #include "render.h"
+#include "sound.h"
 #include "state.h"
 #include "state_6502.h"
 #include "timing.h"
@@ -20,6 +21,7 @@
 
 #include "os_fault.h"
 #include "os_terminal.h"
+#include "os_thread.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -91,14 +93,16 @@ struct debug_struct {
 
   /* Breakpointing. */
   int32_t next_or_finish_stop_addr;
+  uint32_t step_count;
+  uint32_t continue_count;
   struct debug_breakpoint breakpoints[k_max_break];
   uint32_t max_breakpoint_used_plus_one;
+  uint32_t hit_breakpoints_with_commands[k_max_break];
+  uint32_t num_hit_breakpoints_with_commands;
   struct util_buffer* p_temp_storage_buf;
   int is_sub_instruction_active;
   uint32_t timer_id_sub_instruction;
   uint32_t sub_instruction_tick;
-  int32_t breakpoint_continue;
-  uint32_t breakpoint_continue_count;
 
   /* Stats. */
   int stats;
@@ -126,11 +130,24 @@ struct debug_struct {
 };
 
 static int s_interrupt_received;
+static volatile int s_ctrl_c_received;
 static struct debug_struct* s_p_debug;
 
 static void
 debug_interrupt_callback(void) {
   s_interrupt_received = 1;
+}
+
+static void
+debug_ctrl_c_callback(void) {
+  s_ctrl_c_received = 1;
+  debug_interrupt_callback();
+}
+
+static void
+debug_framestop_callback(void* p) {
+  (void) p;
+  debug_interrupt_callback();
 }
 
 static void
@@ -174,6 +191,10 @@ debug_destroy(struct debug_struct* p_debug) {
   util_string_list_free(p_debug->p_command_strings);
   util_string_list_free(p_debug->p_pending_commands);
   util_buffer_destroy(p_debug->p_temp_storage_buf);
+#ifdef BEEBJIT_WEB_API
+  s_p_debug = NULL;
+  s_interrupt_received = 0;
+#endif
   free(p_debug);
 }
 
@@ -638,7 +659,7 @@ debug_dump_crtc(struct bbc_struct* p_bbc) {
                        &is_in_dummy_raster);
   video_get_crtc_registers(p_video, &regs[0]);
 
-  (void) printf("horiz %"PRId8" scanline %"PRId8" vert %"PRId8
+  (void) printf("horiz %"PRIu8" scanline %"PRIu8" vert %"PRIu8
                 " addr $%.4"PRIX16" frames %"PRIu64"\n",
                 horiz_counter,
                 scanline_counter,
@@ -675,6 +696,50 @@ debug_dump_bbc(struct bbc_struct* p_bbc) {
     (void) printf("$%.2X ", ula_palette[i]);
   }
   printf("\n");
+}
+
+static void
+debug_dump_sn76489(struct bbc_struct* p_bbc) {
+  uint8_t volumes[4];
+  uint16_t periods[4];
+  uint16_t counters[4];
+  uint8_t outputs[4];
+  uint8_t last_channel;
+  int noise_type;
+  uint8_t noise_frequency;
+  uint16_t noise_rng;
+  struct sound_struct* p_sound = bbc_get_sound(p_bbc);
+
+  sound_get_state(p_sound,
+                  &volumes[0],
+                  &periods[0],
+                  &counters[0],
+                  &outputs[0],
+                  &last_channel,
+                  &noise_type,
+                  &noise_frequency,
+                  &noise_rng);
+
+  (void) printf("periods %d %d %d %d\n",
+                periods[0],
+                periods[1],
+                periods[2],
+                periods[3]);
+  (void) printf("volumes %X %X %X %X\n",
+                volumes[0],
+                volumes[1],
+                volumes[2],
+                volumes[3]);
+  (void) printf("counters %d %d %d %d\n",
+                counters[0],
+                counters[1],
+                counters[2],
+                counters[3]);
+  (void) printf("outputs %d %d %d %d\n",
+                outputs[0],
+                outputs[1],
+                outputs[2],
+                outputs[3]);
 }
 
 static struct debug_breakpoint*
@@ -716,6 +781,8 @@ debug_check_breakpoints(struct debug_struct* p_debug,
                         uint8_t opmem) {
   uint32_t i;
   uint32_t max_breakpoint_used_plus_one = p_debug->max_breakpoint_used_plus_one;
+
+  p_debug->num_hit_breakpoints_with_commands = 0;
 
   if (p_debug->reg_pc == p_debug->next_or_finish_stop_addr) {
     *p_out_print = 1;
@@ -767,8 +834,8 @@ debug_check_breakpoints(struct debug_struct* p_debug,
     *p_out_print |= p_breakpoint->do_print;
     *p_out_stop |= p_breakpoint->do_stop;
     if (p_breakpoint->p_command_list != NULL) {
-      util_string_list_append_list(p_debug->p_pending_commands,
-                                   p_breakpoint->p_command_list);
+      p_debug->hit_breakpoints_with_commands[
+          p_debug->num_hit_breakpoints_with_commands++] = i;
     }
   }
 }
@@ -817,8 +884,9 @@ debug_clear_stats(struct debug_struct* p_debug) {
 }
 
 static void
-debug_dump_stats(struct debug_struct* p_debug) {
+debug_dump_stats(struct debug_struct* p_debug, int is_full) {
   size_t i;
+  uint32_t addrs_start;
   uint8_t sorted_opcodes[k_6502_op_num_opcodes];
   uint16_t sorted_addrs[k_6502_addr_space_size];
 
@@ -855,8 +923,12 @@ debug_dump_stats(struct debug_struct* p_debug) {
         k_6502_addr_space_size,
         sizeof(uint16_t),
         debug_sort_addrs);
+  addrs_start = (k_6502_addr_space_size - 256);
+  if (is_full) {
+    addrs_start = 0;
+  }
   (void) printf("=== Addrs ===\n");
-  for (i = k_6502_addr_space_size - 256; i < k_6502_addr_space_size; ++i) {
+  for (i = addrs_start; i < k_6502_addr_space_size; ++i) {
     uint16_t addr = sorted_addrs[i];
     uint64_t count = p_debug->count_addr[addr];
     if (!count) {
@@ -1061,6 +1133,14 @@ debug_load_raw(struct debug_struct* p_debug,
   len = util_file_read(p_file, buf, sizeof(buf));
   util_file_close(p_file);
 
+  /* Integer overflow check. */
+  if ((addr_6502 + len) < addr_6502) {
+    len = k_6502_addr_space_size;
+  }
+  if ((addr_6502 + len) > k_6502_addr_space_size) {
+    len = (k_6502_addr_space_size - addr_6502);
+  }
+
   bbc_set_memory_block(p_bbc, addr_6502, len, buf);
 }
 
@@ -1068,10 +1148,14 @@ static void
 debug_save_raw(struct debug_struct* p_debug,
                const char* p_file_name,
                uint16_t addr_6502,
-               uint16_t length) {
+               uint32_t length) {
   struct util_file* p_file;
   uint8_t* p_mem_read = p_debug->p_mem_read;
 
+  /* Integer overflow check. */
+  if ((addr_6502 + length) < addr_6502) {
+    length = k_6502_addr_space_size;
+  }
   if ((addr_6502 + length) > k_6502_addr_space_size) {
     length = (k_6502_addr_space_size - addr_6502);
   }
@@ -1084,6 +1168,39 @@ debug_save_raw(struct debug_struct* p_debug,
 
   util_file_write(p_file, (p_mem_read + addr_6502), length);
   util_file_close(p_file);
+}
+
+static void
+debug_save_frame(struct debug_struct* p_debug, const char* p_file_name) {
+  char file_name[256];
+  struct util_file* p_file;
+  struct render_struct* p_render = p_debug->p_render;
+
+  /* Headless only has a render buffer once framestop is used. */
+  if (!render_has_buffer(p_render)) {
+    log_do_log(k_log_misc, k_log_warning, "no render buffer");
+    return;
+  }
+
+  if (p_file_name == NULL) {
+    (void) snprintf(&file_name[0],
+                    sizeof(file_name),
+                    "beebjit_frame_%"PRIu64".bgra",
+                    timing_get_total_timer_ticks(p_debug->p_timing));
+    p_file_name = &file_name[0];
+  }
+
+  p_file = util_file_try_open(p_file_name, 1, 1);
+  if (p_file == NULL) {
+    log_do_log(k_log_misc, k_log_warning, "cannot open file %s", p_file_name);
+    return;
+  }
+
+  util_file_write(p_file,
+                  render_get_buffer(p_render),
+                  render_get_buffer_size(p_render));
+  util_file_close(p_file);
+  (void) printf("frame saved: %s\n", p_file_name);
 }
 
 static void
@@ -1165,6 +1282,22 @@ debug_read_variable_flags(void* p, uint32_t index) {
   struct debug_struct* p_debug = (struct debug_struct*) p;
   (void) index;
   return p_debug->reg_flags;
+}
+
+static int64_t
+debug_read_variable_ticks(void* p, uint32_t index) {
+  struct debug_struct* p_debug = (struct debug_struct*) p;
+  uint64_t ticks = timing_get_total_timer_ticks(p_debug->p_timing);
+  (void) index;
+  return (int64_t) ticks;
+}
+
+static int64_t
+debug_read_variable_subtick(void* p, uint32_t index) {
+  struct debug_struct* p_debug = (struct debug_struct*) p;
+  uint64_t subtick = p_debug->sub_instruction_tick;
+  (void) index;
+  return (int64_t) subtick;
 }
 
 static int64_t
@@ -1392,6 +1525,12 @@ debug_get_read_variable_function(void* p, const char* p_name) {
     ret = debug_read_variable_pc;
   } else if (!strcmp(p_name, "flags")) {
     ret = debug_read_variable_flags;
+  } else if (!strcmp(p_name, "ticks")) {
+    needs_sub_instruction = 1;
+    ret = debug_read_variable_ticks;
+  } else if (!strcmp(p_name, "subtick")) {
+    needs_sub_instruction = 1;
+    ret = debug_read_variable_subtick;
   } else if (!strcmp(p_name, "addr")) {
     ret = debug_read_variable_addr;
   } else if (!strcmp(p_name, "is_read")) {
@@ -1484,6 +1623,13 @@ debug_write_variable_pc(void* p, uint32_t index, int64_t value) {
 }
 
 static void
+debug_write_variable_flags(void* p, uint32_t index, int64_t value) {
+  struct debug_struct* p_debug = (struct debug_struct*) p;
+  (void) index;
+  p_debug->reg_flags = value;
+}
+
+static void
 debug_write_variable_mem(void* p, uint32_t index, int64_t value) {
   if (index < k_6502_addr_space_size) {
     struct debug_struct* p_debug = (struct debug_struct*) p;
@@ -1506,6 +1652,13 @@ debug_write_variable_temp(void* p, uint32_t index, int64_t value) {
   p_entry = (int64_t*) p_buf;
   p_entry += index;
   *p_entry = value;
+}
+
+static void
+debug_write_variable_log(void* p, uint32_t index, int64_t value) {
+  (void) p;
+  (void) index;
+  log_do_log(k_log_misc, k_log_info, "breakpoint eval log: %"PRId64, value);
 }
 
 static void
@@ -1547,10 +1700,14 @@ debug_get_write_variable_function(void* p, const char* p_name) {
     ret = debug_write_variable_s;
   } else if (!strcmp(p_name, "pc")) {
     ret = debug_write_variable_pc;
+  } else if (!strcmp(p_name, "flags")) {
+    ret = debug_write_variable_flags;
   } else if (!strcmp(p_name, "mem")) {
     ret = debug_write_variable_mem;
   } else if (!strcmp(p_name, "temp")) {
     ret = debug_write_variable_temp;
+  } else if (!strcmp(p_name, "log")) {
+    ret = debug_write_variable_log;
   } else if (!strcmp(p_name, "drawline")) {
     ret = debug_write_variable_drawline;
   } else if (!strcmp(p_name, "sysvia_r")) {
@@ -1802,7 +1959,7 @@ debug_print_status_line(struct debug_struct* p_debug,
   (void) fflush(stdout);
 }
 
-static void*
+static int
 debug_callback_common(struct debug_struct* p_debug,
                       struct cpu_driver* p_cpu_driver,
                       int do_irq) {
@@ -1822,17 +1979,19 @@ debug_callback_common(struct debug_struct* p_debug,
   uint8_t oplen;
   int is_rom;
   int is_register;
-  uint64_t breakpoint_continue_hit_count;
-  struct debug_breakpoint* p_breakpoint_continue;
   struct bbc_struct* p_bbc;
 
   struct state_6502* p_state_6502 = p_debug->p_state_6502;
   uint8_t* p_mem_read = p_debug->p_mem_read;
   int do_trap = 0;
-  void* ret_intel_pc = 0;
   volatile int* p_interrupt_received = &s_interrupt_received;
   int break_print = 0;
   int break_stop = 0;
+  int is_breakpoint_stop;
+  int is_skipped = 0;
+  int is_inline;
+  uint32_t num_inline_commands;
+  uint32_t i_hit;
 
   state_6502_get_registers(p_state_6502,
                            &p_debug->reg_a,
@@ -1934,31 +2093,72 @@ debug_callback_common(struct debug_struct* p_debug,
                       wrapped_8bit,
                       wrapped_16bit);
 
-  breakpoint_continue_hit_count = 0;
-  p_breakpoint_continue = NULL;
-  if (p_debug->breakpoint_continue != -1) {
-    p_breakpoint_continue = &p_debug->breakpoints[p_debug->breakpoint_continue];
-    breakpoint_continue_hit_count = p_breakpoint_continue->num_hits;
-  }
   debug_check_breakpoints(p_debug,
                           &break_print,
                           &break_stop,
                           opmem);
-  if ((p_breakpoint_continue != NULL) &&
-      (p_breakpoint_continue->num_hits > breakpoint_continue_hit_count)) {
-    assert(p_debug->breakpoint_continue_count > 0);
-    p_debug->breakpoint_continue_count--;
-    if (p_debug->breakpoint_continue_count > 0) {
-      break_stop = 0;
-    } else {
-      p_debug->breakpoint_continue = -1;
-    }
-  }
+  is_breakpoint_stop = break_stop;
 
   if (*p_interrupt_received || !p_debug->debug_running) {
+    /* "s <n>" passes silently through plain steps until its count runs out.
+     * Anything else, e.g. a breakpoint or framestop, stops it early.
+     */
+    if (!*p_interrupt_received &&
+        !is_breakpoint_stop &&
+        (p_debug->step_count > 0)) {
+      p_debug->step_count--;
+      is_skipped = 1;
+    }
     *p_interrupt_received = 0;
     break_print = 1;
     break_stop = 1;
+  }
+
+  /* "c <n>" passes silently through stops until its count runs out. */
+  if (break_stop &&
+      p_debug->debug_running &&
+      (p_debug->continue_count > 0)) {
+    p_debug->continue_count--;
+    is_skipped = 1;
+  }
+
+  /* Ctrl-C always stops. */
+  if (s_ctrl_c_received) {
+    s_ctrl_c_received = 0;
+    is_skipped = 0;
+  }
+
+  if (is_skipped) {
+    break_print = 0;
+    break_stop = 0;
+  }
+
+  /* As in gdb, a breakpoint's commands run when it's hit, ahead of anything
+   * else pending. A stop skipped by "c <n>" runs none, like an ignored hit in
+   * gdb. A nostop breakpoint's commands run without stopping, unless something
+   * else stops here anyway.
+   */
+  num_inline_commands = 0;
+  for (i_hit = p_debug->num_hit_breakpoints_with_commands; i_hit > 0; --i_hit) {
+    uint32_t j;
+    uint32_t index = p_debug->hit_breakpoints_with_commands[i_hit - 1];
+    struct debug_breakpoint* p_breakpoint = &p_debug->breakpoints[index];
+    struct util_string_list_struct* p_command_list =
+        p_breakpoint->p_command_list;
+
+    if (p_breakpoint->do_stop && is_skipped) {
+      continue;
+    }
+    for (j = util_string_list_get_count(p_command_list); j > 0; --j) {
+      util_string_list_insert(p_debug->p_pending_commands,
+                              0,
+                              util_string_list_get_string(p_command_list,
+                                                          (j - 1)));
+      num_inline_commands++;
+    }
+  }
+  if (break_stop) {
+    num_inline_commands = 0;
   }
 
   break_print |= p_debug->debug_running_print;
@@ -1976,8 +2176,15 @@ debug_callback_common(struct debug_struct* p_debug,
     p_debug->debug_running = 0;
   }
 
-  if (p_debug->debug_running) {
+  is_inline = (num_inline_commands > 0);
+  if ((p_debug->debug_running || is_skipped) && !is_inline) {
     return 0;
+  }
+
+  /* Any remaining count is cancelled by stopping early. */
+  if (!is_inline) {
+    p_debug->step_count = 0;
+    p_debug->continue_count = 0;
   }
 
   if (p_debug->reg_pc == p_debug->next_or_finish_stop_addr) {
@@ -2012,7 +2219,6 @@ debug_callback_common(struct debug_struct* p_debug,
     const char* p_param_2_str;
     const char* p_param_3_str;
     int32_t parse_int = -1;
-    int32_t parse_int2 = -1;
     int32_t parse_hex_int = -1;
     int32_t parse_hex_int2 = -1;
     int32_t parse_hex_int3 = -1;
@@ -2021,6 +2227,11 @@ debug_callback_common(struct debug_struct* p_debug,
         p_debug->p_pending_commands;
     struct util_string_list_struct* p_command_strings =
         p_debug->p_command_strings;
+
+    /* Once a nostop breakpoint's commands are done, carry on running. */
+    if (is_inline && (num_inline_commands == 0)) {
+      break;
+    }
 
     (void) printf("(6502db) ");
     ret = fflush(stdout);
@@ -2038,7 +2249,7 @@ debug_callback_common(struct debug_struct* p_debug,
        * scanline by scanline.
        */
       video_advance_crtc_timing(p_debug->p_video);
-      if (render_has_buffer(p_debug->p_render)) {
+      if (!video_is_headless(p_debug->p_video)) {
         video_force_paint(p_debug->p_video, 0);
       }
 
@@ -2071,6 +2282,9 @@ debug_callback_common(struct debug_struct* p_debug,
     (void) strcpy(&input_buf[0], p_command_and_params);
     util_string_split(p_command_strings, p_command_and_params, ' ', '\'');
     util_string_list_remove(p_pending_commands, 0);
+    if (num_inline_commands > 0) {
+      num_inline_commands--;
+    }
 
     p_command = "";
     num_strings = util_string_list_get_count(p_command_strings);
@@ -2087,7 +2301,6 @@ debug_callback_common(struct debug_struct* p_debug,
     p_param_2_str = NULL;
     if (num_strings > 2) {
       p_param_2_str = util_string_list_get_string(p_command_strings, 2);
-      parse_int2 = (int32_t) util_parse_u64(p_param_2_str, 0);
       parse_hex_int2 = (int32_t) util_parse_u64(p_param_2_str, 1);
     }
     p_param_3_str = NULL;
@@ -2096,8 +2309,10 @@ debug_callback_common(struct debug_struct* p_debug,
       parse_hex_int3 = (int32_t) util_parse_u64(p_param_3_str, 1);
     }
 
-    if (!strcmp(p_command, "q")) {
-      exit(0);
+    if (!strcmp(p_command, "q") ||
+        !strcmp(p_command, "quit") ||
+        !strcmp(p_command, "exit")) {
+      os_exit(0);
     } else if (!strcmp(p_command, "bail")) {
       util_bail("debug bail (command)");
     } else if (!strcmp(p_command, "p")) {
@@ -2112,25 +2327,22 @@ debug_callback_common(struct debug_struct* p_debug,
       p_debug->stats = !p_debug->stats;
       (void) printf("stats now: %d\n", p_debug->stats);
     } else if (!strcmp(p_command, "ds")) {
-      debug_dump_stats(p_debug);
+      int is_full = (parse_int >= 1);
+      debug_dump_stats(p_debug, is_full);
     } else if (!strcmp(p_command, "cs")) {
       debug_clear_stats(p_debug);
     } else if (!strcmp(p_command, "s") || !strcmp(p_command, "step")) {
+      if (parse_int > 1) {
+        p_debug->step_count = (parse_int - 1);
+      }
       break;
     } else if (!strcmp(p_command, "t")) {
       do_trap = 1;
       break;
     } else if (!strcmp(p_command, "c")) {
       p_debug->debug_running = 1;
-      break;
-    } else if (!strcmp(p_command, "bc")) {
-      p_debug->debug_running = 1;
-      if ((parse_int >= 0) &&
-          (parse_int < k_max_break) &&
-          p_debug->breakpoints[parse_int].is_in_use &&
-          (parse_int2 > 0)) {
-        p_debug->breakpoint_continue = parse_int;
-        p_debug->breakpoint_continue_count = parse_int2;
+      if (parse_int > 1) {
+        p_debug->continue_count = (parse_int - 1);
       }
       break;
     } else if (!strcmp(p_command, "n") || !strcmp(p_command, "next")) {
@@ -2170,10 +2382,26 @@ debug_callback_common(struct debug_struct* p_debug,
         ticks_delta = (parse_u64_int - ticks);
         (void) timing_start_timer_with_value(p_timing, timer_id, ticks_delta);
       }
+    } else if (!strcmp(p_command, "framestop") && (p_param_1_str != NULL)) {
+      if (parse_int != 0) {
+        video_set_framestop_callback(p_debug->p_video,
+                                     debug_framestop_callback,
+                                     p_debug);
+      } else {
+        video_set_framestop_callback(p_debug->p_video, NULL, NULL);
+      }
+      (void) printf("framestop now: %d\n", (parse_int != 0));
     } else if (!strcmp(p_command, "seek")) {
       (void) bbc_replay_seek(p_bbc, (parse_int * 2000000ull));
       p_debug->debug_running = 1;
       break;
+    } else if (!strcmp(p_command, "stop")) {
+      struct keyboard_struct* p_keyboard = bbc_get_keyboard(p_bbc);
+      keyboard_end_replay(p_keyboard);
+    } else if (!strcmp(p_command, "hard")) {
+      p_cpu_driver->p_funcs->apply_flags(p_cpu_driver,
+                                         k_cpu_flag_hard_reset,
+                                         0);
     } else if (!strcmp(p_command, "b") || !strcmp(p_command, "break")) {
       debug_setup_breakpoint(p_debug);
     } else if (!strcmp(p_command, "bm")) {
@@ -2206,7 +2434,8 @@ debug_callback_common(struct debug_struct* p_debug,
       if (p_breakpoint->is_in_use) {
         p_breakpoint->is_enabled = 0;
       }
-    } else if (!strcmp(p_command, "eval") && (p_param_1_str != NULL)) {
+    } else if ((!strcmp(p_command, "eval") || !strcmp(p_command, "e")) &&
+               (p_param_1_str != NULL)) {
       int64_t expression_ret;
       struct expression_struct* p_expression = expression_create(
           debug_get_read_variable_function,
@@ -2279,20 +2508,23 @@ debug_callback_common(struct debug_struct* p_debug,
       }
     } else if (!strcmp(p_command, "inv") &&
                (parse_int >= 0) &&
-               (parse_int < 65536)) {
+               (parse_int < k_6502_addr_space_size)) {
+      /* Invalidate a memory location by writing to it. Used for JIT testing. */
       bbc_memory_write(p_bbc, parse_int, p_mem_read[parse_int]);
     } else if (!strcmp(p_command, "loadmem") &&
                (parse_hex_int2 >= 0) &&
-               (parse_hex_int2 < 65536)) {
+               (parse_hex_int2 < k_6502_addr_space_size)) {
       debug_load_raw(p_debug, p_param_1_str, parse_hex_int2);
     } else if (!strcmp(p_command, "savemem") &&
                (parse_hex_int2 >= 0) &&
-               (parse_hex_int2 < 65536) &&
+               (parse_hex_int2 < k_6502_addr_space_size) &&
                (parse_hex_int3 >= 0) &&
-               (parse_hex_int3 < 65536)) {
+               (parse_hex_int3 <= k_6502_addr_space_size)) {
       debug_save_raw(p_debug, p_param_1_str, parse_hex_int2, parse_hex_int3);
     } else if (!strcmp(p_command, "ss")) {
       state_save(p_bbc, p_param_1_str);
+    } else if (!strcmp(p_command, "saveframe")) {
+      debug_save_frame(p_debug, p_param_1_str);
     } else if (!strcmp(p_command, "d")) {
       if (parse_hex_int == -1) {
         parse_hex_int = p_debug->reg_pc;
@@ -2311,6 +2543,8 @@ debug_callback_common(struct debug_struct* p_debug,
       debug_dump_crtc(p_bbc);
     } else if (!strcmp(p_command, "bbc")) {
       debug_dump_bbc(p_bbc);
+    } else if (!strcmp(p_command, "sn")) {
+      debug_dump_sn76489(p_bbc);
     } else if (!strcmp(p_command, "r")) {
       char flags_buf[9];
       struct timing_struct* p_timing = p_debug->p_timing;
@@ -2434,16 +2668,17 @@ debug_callback_common(struct debug_struct* p_debug,
       disc_tool_write_fm_data(p_tool, NULL, &disc_data[0], sequence_len);
     } else if (!strcmp(p_command, "keydown")) {
       struct keyboard_struct* p_keyboard = bbc_get_keyboard(p_bbc);
-      keyboard_system_key_pressed(p_keyboard, (uint8_t) parse_int);
+      keyboard_bbc_key_pressed(p_keyboard, (uint8_t) parse_int);
     } else if (!strcmp(p_command, "keyup")) {
       struct keyboard_struct* p_keyboard = bbc_get_keyboard(p_bbc);
-      keyboard_system_key_released(p_keyboard, (uint8_t) parse_int);
+      keyboard_bbc_key_released(p_keyboard, (uint8_t) parse_int);
     } else if (!strcmp(p_command, "?") ||
                !strcmp(p_command, "help") ||
                !strcmp(p_command, "h")) {
       (void) printf(
   "q                  : quit\n"
   "c, s, n, f         : continue, step (in), next (step over), finish (JSR)\n"
+  "{c,s} [n]          : continue / step [n] times (default: 1)\n"
   "d <a>              : disassemble at <a>\n"
   "{b,break} <a>      : set breakpoint at 6502 address <a>\n"
   "{bl,blist}         : list breakpoints\n"
@@ -2481,18 +2716,22 @@ debug_callback_common(struct debug_struct* p_debug,
     } else if (!strcmp(p_command, "more")) {
       (void) printf(
   "eval <expr>        : evaluate expression, e.g. 'a=7' to set A\n"
-  "bc <b> <count>     : run until breakpoint <b> hits <count> times\n"
   "stats              : toggle stats collection (default: off)\n"
   "ds                 : dump stats collected\n"
   "cs                 : clear stats collected\n"
   "t                  : trap into gdb\n"
   "breakat <c>        : break at <c> cycles\n"
+  "framestop <0|1>    : break at every frame (default: 0)\n"
+  "saveframe [f]      : save render buffer to BGRA file [f]\n"
   "keydown <k>        : simulate key press <k>\n"
   "keyup <k>          : simulate key release <k>\n"
   "ss <f>             : save state to BEM file <f> (deprecated)\n"
   "fast               : toggle fast mode on/off\n"
   "seek <s>           : seek a replay file to <s> seconds\n"
+  "stop               : exit any in progress replay\n"
+  "hard               : hard reset to power on state\n"
   "bail               : exit emulator with failure code\n"
+  "sn                 : dump SN76489 state\n"
   );
     } else {
       (void) printf("???\n");
@@ -2512,7 +2751,7 @@ debug_callback_common(struct debug_struct* p_debug,
   if (do_trap) {
     os_debug_trap();
   }
-  return ret_intel_pc;
+  return 1;
 }
 
 static void
@@ -2526,7 +2765,7 @@ debug_sub_instruction_callback(void* p) {
   (void) debug_callback_common(p_debug, NULL, 0);
 }
 
-void*
+int
 debug_callback(struct cpu_driver* p_cpu_driver, int do_irq) {
   struct debug_struct* p_debug = p_cpu_driver->abi.p_debug_object;
   p_debug->sub_instruction_tick = 0;
@@ -2564,7 +2803,6 @@ debug_create(struct bbc_struct* p_bbc,
   p_debug->p_tool = disc_tool_create();
   p_debug->p_command_strings = util_string_list_alloc();
   p_debug->p_pending_commands = util_string_list_alloc();
-  p_debug->breakpoint_continue = -1;
 
   p_debug->p_temp_storage_buf = util_buffer_create();
   util_buffer_setup_internal(p_debug->p_temp_storage_buf);
@@ -2593,7 +2831,7 @@ debug_create(struct bbc_struct* p_bbc,
   p_debug->opt_is_print_ticks = util_has_option(p_options->p_opt_flags,
                                                 "debug:print-ticks");
 
-  os_terminal_set_ctrl_c_callback(debug_interrupt_callback);
+  os_terminal_set_ctrl_c_callback(debug_ctrl_c_callback);
 
   return p_debug;
 }

@@ -75,6 +75,7 @@ enum {
   k_opcode_x64_AND_ZPG,
   k_opcode_x64_AND_IMM,
   k_opcode_x64_ASL_ABS,
+  k_opcode_x64_ASL_ABX,
   k_opcode_x64_ASL_ACC_n,
   k_opcode_x64_ASL_ZPG,
   k_opcode_x64_CMP_ABS,
@@ -93,6 +94,8 @@ enum {
   k_opcode_x64_CPY_IMM,
   k_opcode_x64_CPY_ZPG,
   k_opcode_x64_DEC_ABS,
+  k_opcode_x64_DEC_ABX,
+  k_opcode_x64_DEC_addr_zpx,
   k_opcode_x64_DEC_ZPG,
   k_opcode_x64_DEX_n,
   k_opcode_x64_DEY_n,
@@ -106,6 +109,8 @@ enum {
   k_opcode_x64_EOR_IMM,
   k_opcode_x64_EOR_ZPG,
   k_opcode_x64_INC_ABS,
+  k_opcode_x64_INC_ABX,
+  k_opcode_x64_INC_addr_zpx,
   k_opcode_x64_INC_ZPG,
   k_opcode_x64_INX_n,
   k_opcode_x64_INY_n,
@@ -131,6 +136,7 @@ enum {
   k_opcode_x64_LDY_IMM,
   k_opcode_x64_LDY_ZPG,
   k_opcode_x64_LSR_ABS,
+  k_opcode_x64_LSR_ABX,
   k_opcode_x64_LSR_ACC_n,
   k_opcode_x64_LSR_ZPG,
   k_opcode_x64_ORA_ABS,
@@ -165,6 +171,7 @@ enum {
   k_opcode_x64_STA_addr_n,
   k_opcode_x64_STA_addr_X,
   k_opcode_x64_STA_addr_Y,
+  k_opcode_x64_STA_addr_zpx,
   k_opcode_x64_STA_ABS,
   k_opcode_x64_STA_ABX,
   k_opcode_x64_STA_ABY,
@@ -325,24 +332,29 @@ asm_jit_is_default(void) {
   return 1;
 }
 
-static void
+static int
 asm_jit_rorx_check_handle_fault(uintptr_t* p_host_pc,
                                 uintptr_t host_fault_addr,
                                 int is_illegal,
                                 int is_exec,
                                 int is_write,
-                                uintptr_t host_context) {
+                                int is_trap,
+                                uintptr_t host_context,
+                                uintptr_t* p_host_param) {
   (void) host_fault_addr;
   (void) is_exec;
   (void) is_write;
   (void) host_context;
+  (void) is_trap;
+  (void) p_host_param;
 
   if (!is_illegal) {
-    os_fault_bail();
+    return 0;
   }
 
   s_rorx_works = 0;
   *p_host_pc += 6;
+  return 1;
 }
 
 void
@@ -599,23 +611,48 @@ asm_jit_handle_fault(struct asm_jit_struct* p_asm,
   return 1;
 }
 
+int
+asm_jit_handle_trap(uintptr_t* p_pc, uintptr_t* p_param) {
+  void asm_jit_compile_trampoline(void);
+  /* int3 is a trap: the pc is past the 1 byte instruction. */
+  uintptr_t trap_addr = (*p_pc - 1);
+
+  /* JIT code never emits int3 and the JIT region is padded with hlt, so any
+   * int3 in the region is a compile marker: the start of an uncompiled host
+   * block, or written over self-modified code. jit_compile() tells them apart.
+   */
+  if ((trap_addr < K_JIT_ADDR) || (trap_addr >= K_JIT_ADDR_END)) {
+    return 0;
+  }
+  if (!asm_jit_is_invalidated_code_at((void*) trap_addr)) {
+    return 0;
+  }
+
+  /* The trampoline expects the marker address in REG_SCRATCH2, the trap
+   * parameter register.
+   */
+  *p_param = trap_addr;
+  *p_pc = (uintptr_t) asm_jit_compile_trampoline;
+  return 1;
+}
+
 void
 asm_jit_invalidate_code_at(void* p) {
-  uint16_t* p_dst = (uint16_t*) p;
-  /* call [rdi] */
-  *p_dst = 0x17ff;
+  uint8_t* p_dst = (uint8_t*) p;
+  /* int3 */
+  *p_dst = 0xcc;
 }
 
 int
 asm_jit_is_invalidated_code_at(void* p) {
-  uint16_t code = *(uint16_t*) p;
-  return (code == 0x17ff);
+  uint8_t code = *(uint8_t*) p;
+  return (code == 0xcc);
 }
 
 void
 asm_emit_jit_invalidated(struct util_buffer* p_buf) {
-  /* call [rdi] */
-  util_buffer_add_2b(p_buf, 0xff, 0x17);
+  /* int3 */
+  util_buffer_add_1b(p_buf, 0xcc);
 }
 
 static void
@@ -754,56 +791,38 @@ asm_emit_jit_JMP_SCRATCH_n(struct util_buffer* p_dest_buf, uint16_t n) {
 
 static void
 asm_emit_jit_MODE_ZPX(struct util_buffer* p_buf, uint8_t value) {
-  void asm_jit_MODE_ZPX_8bit(void);
-  void asm_jit_MODE_ZPX_8bit_lea_patch(void);
-  void asm_jit_MODE_ZPX_8bit_END(void);
   void asm_jit_MODE_ZPX(void);
   void asm_jit_MODE_ZPX_lea_patch(void);
   void asm_jit_MODE_ZPX_END(void);
   size_t offset = util_buffer_get_pos(p_buf);
 
-  if (value <= 0x7F) {
-    asm_copy(p_buf, asm_jit_MODE_ZPX_8bit, asm_jit_MODE_ZPX_8bit_END);
-    asm_patch_byte(p_buf,
-                   offset,
-                   asm_jit_MODE_ZPX_8bit,
-                   asm_jit_MODE_ZPX_8bit_lea_patch,
-                   value);
-  } else {
-    asm_copy(p_buf, asm_jit_MODE_ZPX, asm_jit_MODE_ZPX_END);
-    asm_patch_int(p_buf,
-                  offset,
-                  asm_jit_MODE_ZPX,
-                  asm_jit_MODE_ZPX_lea_patch,
-                  value);
-  }
+  /* The lea displacement is signed 8-bit but the following movzx wraps the
+   * result to 8 bits, so any zero page constant fits.
+   */
+  asm_copy(p_buf, asm_jit_MODE_ZPX, asm_jit_MODE_ZPX_END);
+  asm_patch_byte(p_buf,
+                 offset,
+                 asm_jit_MODE_ZPX,
+                 asm_jit_MODE_ZPX_lea_patch,
+                 value);
 }
 
 static void
 asm_emit_jit_MODE_ZPY(struct util_buffer* p_buf, uint8_t value) {
-  void asm_jit_MODE_ZPY_8bit(void);
-  void asm_jit_MODE_ZPY_8bit_lea_patch(void);
-  void asm_jit_MODE_ZPY_8bit_END(void);
   void asm_jit_MODE_ZPY(void);
   void asm_jit_MODE_ZPY_lea_patch(void);
   void asm_jit_MODE_ZPY_END(void);
   size_t offset = util_buffer_get_pos(p_buf);
 
-  if (value <= 0x7F) {
-    asm_copy(p_buf, asm_jit_MODE_ZPY_8bit, asm_jit_MODE_ZPY_8bit_END);
-    asm_patch_byte(p_buf,
-                   offset,
-                   asm_jit_MODE_ZPY_8bit,
-                   asm_jit_MODE_ZPY_8bit_lea_patch,
-                   value);
-  } else {
-    asm_copy(p_buf, asm_jit_MODE_ZPY, asm_jit_MODE_ZPY_END);
-    asm_patch_int(p_buf,
-                  offset,
-                  asm_jit_MODE_ZPY,
-                  asm_jit_MODE_ZPY_lea_patch,
-                  value);
-  }
+  /* The lea displacement is signed 8-bit but the following movzx wraps the
+   * result to 8 bits, so any zero page constant fits.
+   */
+  asm_copy(p_buf, asm_jit_MODE_ZPY, asm_jit_MODE_ZPY_END);
+  asm_patch_byte(p_buf,
+                 offset,
+                 asm_jit_MODE_ZPY,
+                 asm_jit_MODE_ZPY_lea_patch,
+                 value);
 }
 
 static void
@@ -825,7 +844,7 @@ asm_emit_jit_PUSH_16(struct util_buffer* p_buf, uint16_t value) {
   size_t offset = util_buffer_get_pos(p_buf);
 
   asm_copy(p_buf, asm_jit_PUSH_16, asm_jit_PUSH_16_END);
-  asm_patch_u16(p_buf,
+  asm_patch_int(p_buf,
                 offset,
                 asm_jit_PUSH_16,
                 asm_jit_PUSH_16_word_patch,
@@ -991,6 +1010,9 @@ asm_jit_rewrite_addr(int32_t uopcode) {
   case k_opcode_STX: new_uopcode = k_opcode_x64_STX_addr; break;
   case k_opcode_STY: new_uopcode = k_opcode_x64_STY_addr; break;
   case k_opcode_SUB: new_uopcode = k_opcode_x64_SUB_addr; break;
+  /* No form that uses the address. Can occur for dynamic operands. */
+  case k_opcode_CPX: break;
+  case k_opcode_CPY: break;
   default: assert(0); break;
   }
   return new_uopcode;
@@ -1121,6 +1143,7 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
   int is_mode_addr;
   int is_mode_abn;
   int is_rmw;
+  int is_rol;
   int do_set_segment;
   int do_eliminate_load_store;
   uint16_t addr;
@@ -1226,7 +1249,8 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
   case k_opcode_LSR_acc:
   case k_opcode_LSR_value:
   case k_opcode_ORA:
-  /* Not ROL, ROR. rcr and rcl don't set x64 sign / zero flags. */
+  /* ROL A is adc al, al which sets host NZ flags. Other ROL / ROR do not. */
+  case k_opcode_ROL_acc:
   case k_opcode_SBC:
   case k_opcode_SLO:
   case k_opcode_SUB:
@@ -1305,8 +1329,19 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
     p_mode_uop++;
     p_mode_uop->backend_tag = k_opcode_x64_mode_IND;
     p_mode_uop->value1 = addr;
-    /* TODO: not correct for hardware register hits, but BRK breaks with IND. */
-    p_mode_uop->value2 = K_BBC_MEM_READ_FULL_ADDR;
+    if (addr < K_BBC_MEM_INACCESSIBLE_OFFSET) {
+      /* Read the vector via the indirect read mapping, the one stores try to
+       * use, to avoid store / load virtual memory aliasing issues.
+       * Happens with STA $FB / JMP ($00FA) in MOS.
+       */
+      p_mode_uop->value2 = K_BBC_MEM_READ_IND_ADDR;
+    } else {
+      /* The top page is unmapped in the indirect mapping and would fault into
+       * the interpreter. That must not happen for BRK, which comes through
+       * here for its $FFFE vector.
+       */
+      p_mode_uop->value2 = K_BBC_MEM_READ_FULL_ADDR;
+    }
     break;
   case k_opcode_addr_load_16bit_nowrap:
     /* Dynamic opcode, ABS. */
@@ -1346,9 +1381,16 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
     addr = p_mode_uop->value1;
     is_zpg = (addr < 0x100);
     new_uopcode = p_main_uop->uopcode;
-    if ((new_uopcode == k_opcode_ROL_value) ||
-        (new_uopcode == k_opcode_ROR_value)) {
-      /* x64 rcl / rcr don't update host NZ flags. Given that the common case is
+    /* ROL on memory is done as load, adc, store rather than the x64 rcl
+     * read-modify-write. rcl is multiple uops and doesn't set NZ, so flags,
+     * when needed, had to be recovered with a test from memory behind the
+     * store. adc is a single uop, sets NZ, and has the carry out a cycle
+     * earlier. The store never touches flags, so the carry can still flow
+     * straight into a following ROL or BCC / BCS.
+     */
+    is_rol = (new_uopcode == k_opcode_ROL_value);
+    if (new_uopcode == k_opcode_ROR_value) {
+      /* x64 rcr doesn't update host NZ flags. Given that the common case is
        * that flags aren't needed, we use a single-instruction x64 RMW opcode
        * for the operation, and recover flags from memory if needed.
        */
@@ -1369,16 +1411,23 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
       p_main_uop = p_mode_uop;
       p_main_uop->is_eliminated = 0;
     }
-    if (is_rmw && !p_asm->is_memory_always_ram(p_asm->p_memory_object, addr)) {
-      /* Leave it as RMW so that the read and write can hit different
-       * mappings.
+    if (is_rmw &&
+        (is_rol ||
+         !p_asm->is_memory_always_ram(p_asm->p_memory_object, addr))) {
+      /* Leave it as RMW: for ROL as above, and otherwise so that the read and
+       * write can hit different mappings.
        */
-      p_load_uop->backend_tag = k_opcode_x64_load_ABS;
+      if (is_zpg) {
+        p_load_uop->backend_tag = k_opcode_x64_load_ZPG;
+        p_store_uop->backend_tag = k_opcode_x64_store_ZPG;
+      } else {
+        p_load_uop->backend_tag = k_opcode_x64_load_ABS;
+        p_load_uop->value2 = K_BBC_MEM_READ_IND_ADDR;
+        p_store_uop->backend_tag = k_opcode_x64_store_ABS;
+        p_store_uop->value2 = K_BBC_MEM_WRITE_IND_ADDR;
+      }
       p_load_uop->value1 = addr;
-      p_load_uop->value2 = K_BBC_MEM_READ_IND_ADDR;
-      p_store_uop->backend_tag = k_opcode_x64_store_ABS;
       p_store_uop->value1 = addr;
-      p_store_uop->value2 = K_BBC_MEM_WRITE_IND_ADDR;
     } else {
       p_main_uop->backend_tag = new_uopcode;
       p_main_uop->value1 = addr;
@@ -1391,7 +1440,11 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
     }
     break;
   case k_opcode_addr_load_16bit_wrap:
-    /* Mode IDX. */
+    /* Mode IDX. The pointer's second byte address is calculated from X, not
+     * from the first byte address, to avoid a long dependency chain. The 8-bit
+     * wrap means a signed 8-bit displacement always suffices.
+     */
+    p_mode_uop->value1 = (((p_mode_uop - 2)->value1 + 1) & 0xFF);
     p_mode_uop--;
     assert(p_mode_uop->uopcode == k_opcode_addr_add_x_8bit);
     /* FALL THROUGH. */
@@ -1405,6 +1458,28 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
     p_mode_uop->backend_tag = k_opcode_x64_mode_ZPX;
     p_mode_uop->value1 = addr;
     is_mode_addr = 1;
+    if (uopcode == k_opcode_addr_add_x_8bit) {
+      /* Mode zpx hits zero page which is always RAM.
+       * So INC / DEC zpx can be a single x64 RMW like INC / DEC zpg.
+       */
+      switch (p_main_uop->uopcode) {
+      case k_opcode_INC_value:
+        p_main_uop->backend_tag = k_opcode_x64_INC_addr_zpx;
+        do_eliminate_load_store = 1;
+        break;
+      case k_opcode_DEC_value:
+        p_main_uop->backend_tag = k_opcode_x64_DEC_addr_zpx;
+        do_eliminate_load_store = 1;
+        break;
+      case k_opcode_STA:
+        p_main_uop->backend_tag = k_opcode_x64_STA_addr_zpx;
+        do_eliminate_load_store = 1;
+        is_mode_addr = 0;
+        break;
+      default:
+        break;
+      }
+    }
     break;
   case k_opcode_addr_add_y_8bit:
     /* Mode ZPY. */
@@ -1427,12 +1502,38 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
       p_tmp_uop->is_eliminated = 1;
       addr = p_tmp_uop->value1;
       if (is_rmw) {
-        p_load_uop->backend_tag = k_opcode_x64_mode_ABX_and_load;
-        p_load_uop->value1 = addr;
-        p_load_uop->value2 = K_BBC_MEM_READ_IND_ADDR;
-        p_store_uop->backend_tag = k_opcode_x64_mode_ABX_store;
-        p_store_uop->value1 = addr;
-        p_store_uop->value2 = K_BBC_MEM_WRITE_IND_ADDR;
+        /* Pick the mappings like plain abs,X loads and stores do, which tries
+         * to direct access to the READ_IND mapping where possible. This avoids
+         * memory aliasing issues.
+         */
+        uint32_t segment = asm_jit_get_segment(p_asm, addr, 0, 1);
+        new_uopcode = -1;
+        if (segment == K_BBC_MEM_READ_IND_ADDR) {
+          /* The whole indexed range is RAM, so read and write hit the same
+           * mapping and INC / DEC / ASL / LSR can be a single x64 RMW like
+           * the abs forms. Not ROL / ROR: rcl / rcr don't set host NZ.
+           */
+          switch (p_main_uop->uopcode) {
+          case k_opcode_ASL_value: new_uopcode = k_opcode_x64_ASL_ABX; break;
+          case k_opcode_DEC_value: new_uopcode = k_opcode_x64_DEC_ABX; break;
+          case k_opcode_INC_value: new_uopcode = k_opcode_x64_INC_ABX; break;
+          case k_opcode_LSR_value: new_uopcode = k_opcode_x64_LSR_ABX; break;
+          default: break;
+          }
+        }
+        if (new_uopcode != -1) {
+          p_main_uop->backend_tag = new_uopcode;
+          p_main_uop->value1 = addr;
+          p_main_uop->value2 = segment;
+          do_eliminate_load_store = 1;
+        } else {
+          p_load_uop->backend_tag = k_opcode_x64_mode_ABX_and_load;
+          p_load_uop->value1 = addr;
+          p_load_uop->value2 = segment;
+          p_store_uop->backend_tag = k_opcode_x64_mode_ABX_store;
+          p_store_uop->value1 = addr;
+          p_store_uop->value2 = asm_jit_get_segment(p_asm, addr, 1, 1);
+        }
       } else {
         new_uopcode = p_main_uop->uopcode;
         new_uopcode = asm_jit_rewrite_ABX(new_uopcode);
@@ -1592,10 +1693,12 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
     assert(p_mode_uop != NULL);
     assert(p_save_carry_uop != NULL);
     assert(p_nz_flags_uop != NULL);
-    if (p_main_uop->backend_tag == 0) {
-      /* The ROL / ROR read-modify-writes do built in flag saving. */
-      p_save_carry_uop->is_eliminated = 1;
-      p_save_carry_uop->is_merged = 1;
+    if ((p_main_uop->backend_tag == 0) && (uopcode == k_opcode_ROL_value)) {
+      /* The register form of ROL is adc, which sets NZ as part of the
+       * rotate. The carry save stays a separate uop so that the optimizer
+       * can eliminate it when the carry flows straight into the next
+       * instruction.
+       */
       p_nz_flags_uop->is_eliminated = 1;
       p_nz_flags_uop->is_merged = 1;
     }
@@ -1610,8 +1713,13 @@ asm_jit_rewrite(struct asm_jit_struct* p_asm,
     } else {
       new_uopcode = p_main_uop->uopcode;
       new_uopcode = asm_jit_rewrite_addr(new_uopcode);
-      p_main_uop->backend_tag = new_uopcode;
-      do_eliminate_load_store = 1;
+      /* Otherwise, keep the load into the scratch register for the main uop.
+       * Example: Cosmic Fighter makes the MOS's CPX $030A a dynamic operand.
+       */
+      if (new_uopcode != -1) {
+        p_main_uop->backend_tag = new_uopcode;
+        do_eliminate_load_store = 1;
+      }
     }
   }
 
@@ -1659,6 +1767,7 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
    * To minimize L1 DTLB issues, we'll generally map all accesses to READ
    * INDIRECT when we know it doesn't make a difference.
    */
+  uint32_t i_rot;
   uint32_t delta;
   void* p_trampolines;
   size_t offset;
@@ -1741,7 +1850,19 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   /* Addressing and value opcodes. */
   case k_opcode_addr_add_x: ASM(save_addr_low_byte); ASM(addr_add_x); break;
   case k_opcode_addr_add_y: ASM(save_addr_low_byte); ASM(addr_add_y); break;
-  case k_opcode_addr_load_16bit_wrap: ASM(addr_load_16bit_wrap); break;
+  case k_opcode_addr_load_16bit_wrap:
+    {
+      void asm_jit_addr_load_16bit_wrap(void);
+      void asm_jit_addr_load_16bit_wrap_lea_patch(void);
+      offset = util_buffer_get_pos(p_dest_buf);
+      ASM(addr_load_16bit_wrap);
+      asm_patch_byte(p_dest_buf,
+                     offset,
+                     asm_jit_addr_load_16bit_wrap,
+                     asm_jit_addr_load_16bit_wrap_lea_patch,
+                     value1);
+    }
+    break;
   case k_opcode_call_scratch_param:
     ASM_U32(call_scratch_param_load_param1);
     value1 = value2;
@@ -1765,7 +1886,10 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
     ASM(check_page_crossing_adjust);
     break;
   case k_opcode_collapse_loop: ASM_U32(load_PC); ASM(collapse_loop); break;
-  case k_opcode_deref_context: ASM_U32(deref_context); break;
+  case k_opcode_deref_context:
+    value1 -= K_CONTEXT_REG_OFFSET;
+    ASM_U32(deref_context);
+    break;
   case k_opcode_deref_scratch: ASM_U32(deref_scratch); break;
   case k_opcode_load_deref_scratch: ASM_U32(load_deref_scratch); break;
   case k_opcode_load_deref_scratch_quad:
@@ -1889,11 +2013,9 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   case k_opcode_LSR_value: ASM(LSR_value); break;
   case k_opcode_NOP:
     /* We don't really have to emit anything for a NOP, but for now and for
-     * good readability, we'll emit a host NOP.
-     * We actually emit two host NOPs to cover the size of the invalidation
-     * sequence.
+     * good readability, we'll emit a host NOP. This also covers the size of
+     * the (1 byte) invalidation sequence.
      */
-    asm_emit_instruction_REAL_NOP(p_dest_buf);
     asm_emit_instruction_REAL_NOP(p_dest_buf);
     break;
   case k_opcode_ORA: ASM(ORA); break;
@@ -1918,17 +2040,9 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
     ASM_U32(raw_call);
     break;
   case k_opcode_ROL_acc: ASM(ROL_ACC); break;
-  case k_opcode_ROL_value:
-    ASM(ROL_value);
-    ASM(save_carry);
-    ASM(flags_nz_value);
-    break;
+  case k_opcode_ROL_value: ASM(ROL_value); break;
   case k_opcode_ROR_acc: ASM(ROR_ACC); break;
-  case k_opcode_ROR_value:
-    ASM(ROR_value);
-    ASM(save_carry);
-    ASM(flags_nz_value);
-    break;
+  case k_opcode_ROR_value: ASM(ROR_value); break;
   case k_opcode_SBC: ASM(SBC); break;
   case k_opcode_SEC: asm_emit_instruction_SEC(p_dest_buf); break;
   case k_opcode_SED: asm_emit_instruction_SED(p_dest_buf); break;
@@ -2007,6 +2121,13 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
     ASM_ADDR_U8(mode_IDY_load_mov2);
     break;
   case k_opcode_x64_mode_IND:
+    if (value1 < 0x100) {
+      /* Zero page vector: 8-bit displacement forms, same page wrap. */
+      ASM_ADDR_U8(mode_IDY_load_mov1);
+      value1 = ((value1 + 1) & 0xFF);
+      ASM_ADDR_U8(mode_IDY_load_mov2);
+      break;
+    }
     ASM_ADDR_U32(mode_IND_mov1);
     value1++;
     if ((value1 & 0xFF) == 0) value1 -= 0x100;
@@ -2023,18 +2144,24 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   case k_opcode_x64_store_ABS: ASM_ADDR_U32(store_ABS); break;
   case k_opcode_x64_store_ZPG: ASM_ADDR_U8(store_ZPG); break;
   case k_opcode_x64_write_inv_ABS:
-    value1 = (K_JIT_CONTEXT_OFFSET_JIT_PTRS + (value1 * sizeof(uint32_t)));
+    value1 = (K_JIT_CONTEXT_OFFSET_JIT_PTRS -
+              K_CONTEXT_REG_OFFSET +
+              (value1 * sizeof(uint32_t)));
     ASM_U32(write_inv_ABS);
     ASM(write_inv_commit);
     break;
   case k_opcode_x64_write_inv_ABX:
-    ASM_U32(mode_ABX_to_temp_addr);
-    ASM(write_inv_from_temp_addr);
+    value1 = (K_JIT_CONTEXT_OFFSET_JIT_PTRS -
+              K_CONTEXT_REG_OFFSET +
+              (value1 * sizeof(uint32_t)));
+    ASM_U32(write_inv_ABX);
     ASM(write_inv_commit);
     break;
   case k_opcode_x64_write_inv_ABY:
-    ASM_U32(mode_ABY_to_temp_addr);
-    ASM(write_inv_from_temp_addr);
+    value1 = (K_JIT_CONTEXT_OFFSET_JIT_PTRS -
+              K_CONTEXT_REG_OFFSET +
+              (value1 * sizeof(uint32_t)));
+    ASM_U32(write_inv_ABY);
     ASM(write_inv_commit);
     break;
   case k_opcode_x64_write_inv_IDY:
@@ -2042,9 +2169,14 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
     ASM(write_inv_commit);
     break;
   case k_opcode_x64_write_inv_IDY_n:
-    value1 *= 4;
-    value2 = K_JIT_CONTEXT_OFFSET_JIT_PTRS;
-    ASM_ADDR_U32_RAW(write_inv_IDY_n);
+    value1 = (K_JIT_CONTEXT_OFFSET_JIT_PTRS -
+              K_CONTEXT_REG_OFFSET +
+              (value1 * sizeof(uint32_t)));
+    if (value1 <= 0x7F) {
+      ASM_U8(write_inv_IDY_n);
+    } else {
+      ASM_U32(write_inv_IDY_n_32);
+    }
     ASM(write_inv_commit);
     break;
   case k_opcode_x64_write_inv_IDY_X:
@@ -2080,6 +2212,7 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   case k_opcode_x64_AND_IMM: ASM_U8(AND_IMM); break;
   case k_opcode_x64_AND_ZPG: ASM_ADDR_U8(AND_ZPG); break;
   case k_opcode_x64_ASL_ABS: ASM_ADDR_U32(ASL_ABS); break;
+  case k_opcode_x64_ASL_ABX: ASM_ADDR_U32_RAW(ASL_ABX); break;
   case k_opcode_x64_ASL_ACC_n: ASM_U8(ASL_ACC_n); break;
   case k_opcode_x64_ASL_ZPG: ASM_ADDR_U8(ASL_ZPG); break;
   case k_opcode_x64_CMP_ABS: ASM_ADDR_U32(CMP_ABS); break;
@@ -2098,6 +2231,8 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   case k_opcode_x64_CPY_IMM: ASM_U8(CPY_IMM); break;
   case k_opcode_x64_CPY_ZPG: ASM_ADDR_U8(CPY_ZPG); break;
   case k_opcode_x64_DEC_ABS: ASM_ADDR_U32(DEC_ABS); break;
+  case k_opcode_x64_DEC_ABX: ASM_ADDR_U32_RAW(DEC_ABX); break;
+  case k_opcode_x64_DEC_addr_zpx: ASM(DEC_addr_zpx); break;
   case k_opcode_x64_DEC_ZPG: ASM_ADDR_U8(DEC_ZPG); break;
   case k_opcode_x64_DEX_n: ASM_U8(DEX_n); break;
   case k_opcode_x64_DEY_n: ASM_U8(DEY_n); break;
@@ -2111,6 +2246,8 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   case k_opcode_x64_EOR_IMM: ASM_U8(EOR_IMM); break;
   case k_opcode_x64_EOR_ZPG: ASM_ADDR_U8(EOR_ZPG); break;
   case k_opcode_x64_INC_ABS: ASM_ADDR_U32(INC_ABS); break;
+  case k_opcode_x64_INC_ABX: ASM_ADDR_U32_RAW(INC_ABX); break;
+  case k_opcode_x64_INC_addr_zpx: ASM(INC_addr_zpx); break;
   case k_opcode_x64_INC_ZPG: ASM_ADDR_U8(INC_ZPG); break;
   case k_opcode_x64_INX_n: ASM_U8(INX_n); break;
   case k_opcode_x64_INY_n: ASM_U8(INY_n); break;
@@ -2136,6 +2273,7 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   case k_opcode_x64_LDY_IMM: ASM_U8(LDY_IMM); break;
   case k_opcode_x64_LDY_ZPG: ASM_ADDR_U8(LDY_ZPG); break;
   case k_opcode_x64_LSR_ABS: ASM_ADDR_U32(LSR_ABS); break;
+  case k_opcode_x64_LSR_ABX: ASM_ADDR_U32_RAW(LSR_ABX); break;
   case k_opcode_x64_LSR_ACC_n: ASM_U8(LSR_ACC_n); break;
   case k_opcode_x64_LSR_ZPG: ASM_ADDR_U8(LSR_ZPG); break;
   case k_opcode_x64_ORA_ABS: ASM_ADDR_U32(ORA_ABS); break;
@@ -2148,10 +2286,19 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
   case k_opcode_x64_ORA_IMM: ASM_U8(ORA_IMM); break;
   case k_opcode_x64_ORA_ZPG: ASM_ADDR_U8(ORA_ZPG); break;
   case k_opcode_x64_ROL_ABS: ASM_ADDR_U32(ROL_ABS); break;
-  case k_opcode_x64_ROL_ACC_n: ASM_U8(ROL_ACC_n); break;
+  case k_opcode_x64_ROL_ACC_n:
+    /* rcl/rcr by more than 1 are microcoded on Intel; repeat single form. */
+    for (i_rot = 0; i_rot < (uint32_t) value1; ++i_rot) {
+      ASM(ROL_ACC);
+    }
+    break;
   case k_opcode_x64_ROL_ZPG: ASM_ADDR_U8(ROL_ZPG); break;
   case k_opcode_x64_ROR_ABS: ASM_ADDR_U32(ROR_ABS); break;
-  case k_opcode_x64_ROR_ACC_n: ASM_U8(ROR_ACC_n); break;
+  case k_opcode_x64_ROR_ACC_n:
+    for (i_rot = 0; i_rot < (uint32_t) value1; ++i_rot) {
+      ASM(ROR_ACC);
+    }
+    break;
   case k_opcode_x64_ROR_ZPG: ASM_ADDR_U8(ROR_ZPG); break;
   case k_opcode_x64_SAX_ABS: ASM_ADDR_U32(SAX_ABS); break;
   case k_opcode_x64_SBC_ABS: ASM_ADDR_U32(SBC_ABS); break;
@@ -2203,6 +2350,7 @@ asm_emit_jit(struct asm_jit_struct* p_asm,
     break;
   case k_opcode_x64_STA_addr_X: ASM(STA_addr_X); break;
   case k_opcode_x64_STA_addr_Y: ASM(STA_addr_Y); break;
+  case k_opcode_x64_STA_addr_zpx: ASM(STA_addr_zpx); break;
   case k_opcode_x64_STA_ABS: ASM_ADDR_U32(STA_ABS); break;
   case k_opcode_x64_STA_ABX: ASM_ADDR_U32_RAW(STA_ABX); break;
   case k_opcode_x64_STA_ABY: ASM_ADDR_U32_RAW(STA_ABY); break;

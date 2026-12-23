@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BeebJIT WASM performance comparison</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;color:#e5e7eb;background:#181a1b}
+body{max-width:1200px;margin:24px auto;padding:0 16px}
+h1{font-size:1.6rem}button,select{font:inherit;padding:8px 12px}
+button{cursor:pointer}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:5px 8px;border-bottom:1px solid #444;text-align:right}
+th:first-child,td:first-child{text-align:left}caption{text-align:left;font-weight:600;padding:8px 0}
+#status{min-height:2em;color:#b6da8b}#stage{margin-top:12px;min-height:160px}
+iframe{width:100%;height:650px;border:1px solid #555}canvas{width:384px;height:320px;max-width:100%}
+small{color:#aaa}pre{white-space:pre-wrap;max-height:20rem;overflow:auto}
+</style>
+<h1>BeebJIT WASM performance comparison</h1>
+<p>Matched BBC B (no GXR), WASM JIT, Fast, sound muted. One machine at a time. Keep this tab visible and close other active emulators for reliable results.</p>
+<label>Repetitions <select id="reps"><option>1</option><option selected>3</option><option>5</option></select></label>
+<label>Workloads <select id="suite"><option value="all">Graphics, keys &amp; combined CLOCKSP</option><option value="graphics">Graphics &amp; keys only</option><option value="clock">Combined CLOCKSP only</option><option value="full">Full CLOCKSP only (slow)</option></select></label>
+<button id="run">Run performance tests</button> <button id="stop" disabled>Stop</button> <button id="save" disabled>Save results (JSON)</button>
+<p id="status" role="status" aria-live="polite">Ready</p>
+<table id="summary"><caption>Mandelbrot — median over completed samples</caption><thead><tr><th>Client</th><th>Guest MHz</th><th>Frames/s</th><th>RAF p95 ms</th><th>RAF max ms</th><th>Run to first statement ms</th></tr></thead><tbody></tbody></table>
+<table id="clock"><caption>CLOCKSP — one run per frontend (combined score)</caption><thead><tr><th>Client</th><th>Reported MHz</th><th>Guest MHz</th><th>Elapsed s</th><th>RAF p95 ms</th></tr></thead><tbody></tbody></table>
+<table id="keys"><caption>Keyboard probe — six emulated matrix taps</caption><thead><tr><th>Client</th><th>Exact taps</th><th>Median latency ms</th><th>Max latency ms</th></tr></thead><tbody></tbody></table>
+<small>Guest MHz is cycle-counter advance divided by measured wall time, not the CLOCKSP calibrated score. RAF gaps are a responsiveness proxy, not physical input-to-display latency.</small>
+<div id="stage"></div>
+<details><summary>Raw samples</summary><pre id="raw"></pre></details>
+<script type="module" src="perf.mjs"></script>
+</html>

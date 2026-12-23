@@ -6,6 +6,10 @@
 #include <SDL2/SDL.h>
 #include <emscripten.h>
 #include <stdio.h>
+#include <string.h>
+
+enum { k_web_key_queue_size = 256, k_web_key_batch_size = 8 };
+struct web_key_event { uint8_t key; uint8_t down; };
 
 struct os_window_struct {
   SDL_Window *p_window;
@@ -16,6 +20,14 @@ struct os_window_struct {
   uint32_t height;
   int closed;
   struct keyboard_struct *p_keyboard;
+  uint8_t host_keys_down[256];
+  double next_transition_ms[256];
+  double next_make_ms;
+  struct web_key_event key_queue[k_web_key_queue_size];
+  unsigned int key_head;
+  unsigned int key_tail;
+  void (*p_focus_lost_callback)(void *p);
+  void *p_focus_lost_callback_object;
 };
 
 void os_window_main_thread_start(void (*p_beebjit_main)(void)) {
@@ -73,9 +85,8 @@ void os_window_set_keyboard_callback(struct os_window_struct *p_window,
 void os_window_set_focus_lost_callback(struct os_window_struct *p_window,
                                        void (*p_focus_lost_callback)(void *p),
                                        void *p_focus_lost_callback_object) {
-  (void)p_window;
-  (void)p_focus_lost_callback;
-  (void)p_focus_lost_callback_object;
+  p_window->p_focus_lost_callback = p_focus_lost_callback;
+  p_window->p_focus_lost_callback_object = p_focus_lost_callback_object;
 }
 
 uint32_t *os_window_get_buffer(struct os_window_struct *p_window) {
@@ -130,30 +141,82 @@ static int os_window_map_key(SDL_Keycode key) {
   }
 }
 
-void os_window_process_events(struct os_window_struct *p_window) {
+static void os_window_web_release_all(struct os_window_struct *p_window) {
+  memset(p_window->host_keys_down, 0, sizeof(p_window->host_keys_down));
+  memset(p_window->next_transition_ms, 0,
+         sizeof(p_window->next_transition_ms));
+  p_window->next_make_ms = 0;
+  p_window->key_head = p_window->key_tail = 0;
+  if (p_window->p_focus_lost_callback) {
+    p_window->p_focus_lost_callback(p_window->p_focus_lost_callback_object);
+  }
+}
+
+/* Keep event order (including modifier chords and repeated taps). Drain SDL
+ * immediately, then deliver a bounded batch of ready transitions. No physical
+ * key ever changes the browser's CPU speed. */
+void os_window_web_process_events(struct os_window_struct *p_window) {
   SDL_Event event;
+  double now = emscripten_get_now();
   while (SDL_PollEvent(&event)) {
-    // printf("SDL Event: type=%x\n", event.type);
     switch (event.type) {
     case SDL_QUIT:
       p_window->closed = 1;
       break;
-    case SDL_KEYDOWN:
-    case SDL_KEYUP:
-      printf("SDL Key Event: type=%x scancode=%d sym=%d\n", event.type,
-             event.key.keysym.scancode, event.key.keysym.sym);
-      if (p_window->p_keyboard) {
-        int key = os_window_map_key(event.key.keysym.sym);
-        printf("Mapped key: %d\n", key);
-        if (key) {
-          if (event.type == SDL_KEYDOWN) {
-            keyboard_system_key_pressed(p_window->p_keyboard, key);
-          } else {
-            keyboard_system_key_released(p_window->p_keyboard, key);
-          }
-        }
+    case SDL_WINDOWEVENT:
+      if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+        os_window_web_release_all(p_window);
+        return;
       }
       break;
+    case SDL_KEYDOWN:
+    case SDL_KEYUP:
+      if (p_window->p_keyboard) {
+        int key = os_window_map_key(event.key.keysym.sym);
+        int down = event.type == SDL_KEYDOWN;
+        if (key <= 0 || key >= 255 || event.key.repeat ||
+            p_window->host_keys_down[key] == down) {
+          break;
+        }
+        unsigned int next = (p_window->key_head + 1) % k_web_key_queue_size;
+        if (next == p_window->key_tail) {
+          /* Never leave stuck keys after a queue overrun. */
+          os_window_web_release_all(p_window);
+          return;
+        }
+        p_window->host_keys_down[key] = down;
+        p_window->key_queue[p_window->key_head].key = key;
+        p_window->key_queue[p_window->key_head].down = down;
+        p_window->key_head = next;
+      }
+      break;
+    }
+  }
+  for (unsigned int i = 0; i < k_web_key_batch_size &&
+       p_window->key_tail != p_window->key_head; ++i) {
+    struct web_key_event key_event = p_window->key_queue[p_window->key_tail];
+    int key = key_event.key;
+    int down = key_event.down;
+    int modifier = (key == k_keyboard_key_shift_left ||
+                    key == k_keyboard_key_shift_right ||
+                    key == k_keyboard_key_ctrl);
+    if (now < p_window->next_transition_ms[key] ||
+        (down && !modifier && now < p_window->next_make_ms)) {
+      break;
+    }
+    p_window->key_tail = (p_window->key_tail + 1) % k_web_key_queue_size;
+    /* 25ms minimum make and 10ms break let the 100Hz MOS scan see both
+     * edges. Ordinary long presses and chords incur no extra delay. */
+    p_window->next_transition_ms[key] = now + (down ? 25.0 : 10.0);
+    /* Do not collapse a release and the next character into the same
+     * keyboard scan, even when they refer to different keys. */
+    if (!down && !modifier) {
+      p_window->next_make_ms = now + 10.0;
+    }
+    if (down) {
+      keyboard_system_key_pressed(p_window->p_keyboard, key);
+    } else {
+      keyboard_system_key_released(p_window->p_keyboard, key);
     }
   }
 }

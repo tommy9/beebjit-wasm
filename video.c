@@ -8,6 +8,8 @@
 #include "util.h"
 #include "via.h"
 
+#include "os_compiler_hints.h"
+
 #include <assert.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -106,6 +108,13 @@ struct video_struct {
   int is_wall_time_vsync_hit;
   uint64_t last_wall_time_vsync_hit_cycles;
   int is_rendering_active;
+#ifdef BEEBJIT_WEB_API
+  int web_render_enabled;
+  int web_cursor_wall_clock;
+  uint32_t web_cursor_frames;
+  uint32_t web_cursor_us;
+  uint32_t web_cursor_render_frames;
+#endif
   int has_paint_timer_triggered;
 
   /* Options. */
@@ -113,7 +122,6 @@ struct video_struct {
   uint32_t frame_skip_counter;
   int opt_is_always_clear_frame_buffer;
   int opt_is_show_frame_boundaries;
-  int opt_is_hack_legacy_quest_cap;
   int opt_is_hack_legacy_shift_mode7;
   int opt_is_always_render;
 
@@ -135,7 +143,6 @@ struct video_struct {
   int is_ula_clock_fast;
   uint32_t screen_wrap_add;
   uint32_t clock_tick_shift;
-  int is_shadow_displayed;
   int is_nula;
   int32_t nula_pending_palette;
 
@@ -185,22 +192,50 @@ struct video_struct {
   int is_end_of_main_latched;
   int is_end_of_vert_adjust_latched;
   int is_end_of_frame_latched;
-  uint32_t start_of_line_state_checks;
+  /* 1 -> 2 -> 4 -> 8: the checks in the ticks after a new line starts.
+   * 16: last scanline of a row, so R1 hit latches the address.
+   * 32: R7 hit or even vsync, so check C0 against half R0.
+   */
+  uint32_t special_checks;
   int is_first_frame_scanline;
   int64_t last_vsync_raise_ticks;
   int64_t last_vsync_lower_ticks;
   int32_t cursor_skew_counter;
   int dispen_shifts[4];
+
+  /* Most recent video byte fetched from memory. */
+  uint8_t data_byte;
+
+  /* State for memory fetch calculation. */
+  uint8_t *p_mem_base;
+  uint8_t romsel;
+  uint8_t acccon;
+
+  /* Headless: never render, except for the debugger's framestop. */
+  int is_headless;
+
+  /* Debugger interaction. */
+  void (*p_framestop_callback)(void *);
+  void *p_framestop_object;
+  uint64_t framestop_num_vsyncs;
+
+  /* R12/R13 as latched at a frame start that the timer's jumps skipped, if
+   * they've changed since.
+   */
+  uint32_t skipped_frame_start_address;
+  int has_skipped_frame_start_address;
 };
 
-static inline uint8_t
-video_read_data_byte(struct video_struct *p_video, uint64_t ticks,
-                     uint32_t address_counter, uint8_t scanline_counter,
-                     uint32_t screen_wrap_add, int is_teletext) {
+static inline uint8_t video_read_data_byte(struct video_struct *p_video,
+                                           int is_odd_tick,
+                                           uint32_t address_counter,
+                                           uint8_t scanline_counter,
+                                           uint32_t screen_wrap_add) {
   uint32_t address;
 
   /* If MA13 set => MODE7 style addressing. */
   if (address_counter & 0x2000) {
+    int is_teletext = (p_video->video_ula_control & k_ula_teletext);
     /* Normal MODE7. */
     address = (0x7C00 | (address_counter & 0x3FF));
     /* Model B machines have this quirky extension to address 0x3C00. */
@@ -213,9 +248,18 @@ video_read_data_byte(struct video_struct *p_video, uint64_t ticks,
      * Testing LinearTTX.ssd on a BBC Master indicates the xor of bit 6
      * should happen on 'even' ticks, which is why the '(ticks & 1)'
      * check is inverted.
+     * In both teletext and 1MHz bitmap mode, latching is performed such that
+     * the non-xor'ed memory location is used.
      */
-    if (!is_teletext && !(ticks & 1)) {
-      address ^= 64;
+    if (is_teletext) {
+      /* No address xor. */
+    } else if (!p_video->is_ula_clock_fast) {
+      /* No address xor. */
+    } else {
+      /* 2MHz, bitmap mode. */
+      if (!is_odd_tick) {
+        address ^= 64;
+      }
     }
   } else {
     /* Normal bitmapped mode. */
@@ -228,13 +272,63 @@ video_read_data_byte(struct video_struct *p_video, uint64_t ticks,
     address &= 0x7FFF;
   }
 
-  if (p_video->is_shadow_displayed) {
-    /* TODO: won't display correctly for ANDY / HAZEL if they are paged in. */
-    return p_video->p_shadow_mem[address];
+  if (p_video->p_shadow_mem != NULL) {
+    uint8_t *p_base = p_video->p_mem_base;
+    /* Bit of a hack -- we have to hunt down where all the screen memory
+     * currently is, because of the way we handle memory paging.
+     */
+    if (address < 0x3000) {
+      uint8_t acccon = p_video->acccon;
+      if (acccon & 0x01) {
+        /* Shadow displaying. */
+        if (address < 0x1000) {
+          /* ANDY */
+          if (p_video->romsel & 0x80) {
+            p_base = (p_video->p_bbc_mem + 0x8000);
+          } else {
+            p_base = p_video->p_shadow_mem;
+          }
+        } else {
+          /* HAZEL */
+          if (acccon & 0x08) {
+            p_base = (p_video->p_bbc_mem + 0xB000);
+          } else {
+            p_base = p_video->p_shadow_mem;
+          }
+        }
+      } else {
+        p_base = p_video->p_bbc_mem;
+      }
+    }
+    return p_base[address];
   } else {
     return p_video->p_bbc_mem[address];
   }
 }
+
+#ifdef BEEBJIT_WEB_API
+uint32_t video_web_screen_wrap(struct video_struct* p_video) {
+  return p_video->screen_wrap_add;
+}
+
+/* Copy screen memory in display order, starting at R12/R13. This uses
+ * the same address decoding and active display RAM as the live renderer.
+ * Like Owlet's original SCREEN, this is memory, not a raster snapshot. */
+int video_web_screen_read(struct video_struct* p_video, uint8_t* out, uint32_t capacity) {
+  uint8_t crtc[k_video_crtc_num_registers];
+  video_get_crtc_registers(p_video, crtc);
+  uint32_t start = ((crtc[12] << 8) | crtc[13]) & 0x3fff;
+  int teletext = !!(start & 0x2000);
+  uint32_t wrap = p_video->screen_wrap_add;
+  uint32_t size = teletext ? 0x400 : wrap;
+  if (!size || size > capacity) return -1;
+  for (uint32_t i = 0; i < size; ++i) {
+    uint32_t cell = teletext ? ((start + i) & 0x3fff) : ((start + i / 8) & 0x1fff);
+    out[i] = video_read_data_byte(p_video, 1, cell, i & 7, wrap);
+  }
+  return (int)size;
+}
+#endif
 
 static inline void video_start_new_frame(struct video_struct *p_video) {
   uint32_t address_counter;
@@ -243,7 +337,7 @@ static inline void video_start_new_frame(struct video_struct *p_video) {
    * line, so no need to redo that work.
    */
   assert(p_video->horiz_counter == 0);
-  assert(p_video->start_of_line_state_checks & 1);
+  assert(p_video->special_checks & 1);
   assert(p_video->display_enable_bits & k_video_display_enable_horiz);
 
   p_video->scanline_counter = 0;
@@ -264,8 +358,14 @@ static inline void video_start_new_frame(struct video_struct *p_video) {
   p_video->is_first_frame_scanline = 1;
 
   p_video->display_enable_bits |= k_video_display_enable_vert;
-  address_counter = (p_video->crtc_registers[k_crtc_reg_mem_addr_high] << 8);
-  address_counter |= p_video->crtc_registers[k_crtc_reg_mem_addr_low];
+  if (p_video->has_skipped_frame_start_address) {
+    /* Stepping over a frame start that went by while the timer was jumping. */
+    address_counter = p_video->skipped_frame_start_address;
+    p_video->has_skipped_frame_start_address = 0;
+  } else {
+    address_counter = (p_video->crtc_registers[k_crtc_reg_mem_addr_high] << 8);
+    address_counter |= p_video->crtc_registers[k_crtc_reg_mem_addr_low];
+  }
   p_video->address_counter = address_counter;
   p_video->address_counter_saved = address_counter;
 
@@ -277,7 +377,8 @@ static inline void video_start_new_frame(struct video_struct *p_video) {
 void video_force_paint(struct video_struct *p_video, int do_clear_after_paint) {
   int do_full_render = p_video->externally_clocked;
   int do_wait_for_paint =
-      (p_video->opt_is_always_render || p_video->has_paint_timer_triggered);
+      (p_video->opt_is_always_render || p_video->has_paint_timer_triggered ||
+       (p_video->p_framestop_callback != NULL));
 
   assert(render_has_buffer(p_video->p_render));
 
@@ -293,6 +394,11 @@ void video_force_paint(struct video_struct *p_video, int do_clear_after_paint) {
 static void video_do_paint(struct video_struct *p_video) {
   int do_clear_after_paint;
 
+  if ((p_video->p_framestop_callback != NULL) &&
+      (p_video->num_vsyncs >= p_video->framestop_num_vsyncs)) {
+    p_video->p_framestop_callback(p_video->p_framestop_object);
+  }
+
   /* Skip the paint for the appropriate option. */
   if (p_video->frame_skip_counter > 0) {
     p_video->frame_skip_counter--;
@@ -303,6 +409,13 @@ static void video_do_paint(struct video_struct *p_video) {
 
   do_clear_after_paint = (p_video->is_framing_changed_for_render ||
                           p_video->opt_is_always_clear_frame_buffer);
+  /* With framestop, clear after the warm-up paint but not after the stops,
+   * because the debugger looks at the frame after the paint.
+   */
+  if (p_video->p_framestop_callback != NULL) {
+    do_clear_after_paint =
+        (p_video->num_vsyncs < p_video->framestop_num_vsyncs);
+  }
 
   video_force_paint(p_video, do_clear_after_paint);
   p_video->is_framing_changed_for_render = 0;
@@ -332,6 +445,12 @@ static void video_check_go_inactive(struct video_struct *p_video) {
   assert(p_video->is_rendering_active);
 
   if (p_video->opt_is_always_render) {
+    return;
+  }
+#ifdef BEEBJIT_WEB_API
+  if (p_video->web_render_enabled) return;
+#endif
+  if (p_video->p_framestop_callback != NULL) {
     return;
   }
 
@@ -366,7 +485,7 @@ static void video_check_go_active(struct video_struct *p_video) {
     return;
   }
 
-  if (!render_has_buffer(p_video->p_render)) {
+  if (p_video->is_headless) {
     return;
   }
 
@@ -397,14 +516,11 @@ static void video_check_go_active(struct video_struct *p_video) {
    * state.
    */
   if (p_video->is_interlace && !p_video->is_odd_frame) {
-    render_set_horiz_beam_pos(p_render, 512);
+    render_set_beam_pos(p_render, 512, -1);
   } else {
-    render_set_horiz_beam_pos(p_render, 0);
+    render_set_beam_pos(p_render, 0, 0);
   }
-  /* NOTE: need to call render_vsync() prior to marking rendering active
-   * again, otherwise the flyback callback would attempt to paint.
-   */
-  render_vsync(p_render);
+
   /* We now go active at the VSYNC lower point, but flyback is at the VSYNC
    * raise point. So we need to lower the video beam accordingly.
    */
@@ -413,6 +529,11 @@ static void video_check_go_active(struct video_struct *p_video) {
   }
 
   p_video->is_rendering_active = 1;
+#ifdef BEEBJIT_WEB_API
+  /* Latch the visual phase for a rendered field, so crossing a host-time
+   * blink boundary halfway through a CRTC slice cannot split the cursor. */
+  p_video->web_cursor_render_frames = p_video->web_cursor_frames;
+#endif
   p_video->is_wall_time_vsync_hit = 0;
   p_video->timer_fire_mode = k_video_timer_null;
 }
@@ -436,14 +557,6 @@ static void video_update_VSYNC(struct video_struct *p_video, uint64_t ticks) {
     is_new_vsync = p_video->is_even_vsync;
   } else {
     is_new_vsync = p_video->is_odd_vsync;
-  }
-
-  if (p_video->opt_is_hack_legacy_quest_cap) {
-    if (p_video->is_interlace && (p_video->crtc_frames & 1)) {
-      is_new_vsync = p_video->is_even_vsync;
-    } else {
-      is_new_vsync = p_video->is_odd_vsync;
-    }
   }
 
   if (is_new_vsync == p_video->in_vsync) {
@@ -475,27 +588,20 @@ static void video_update_VSYNC(struct video_struct *p_video, uint64_t ticks) {
   }
 }
 
-static void video_do_rendering_tick(struct video_struct *p_video,
-                                    int *p_is_render_prepared,
-                                    uint8_t horiz_counter, int r0_hit,
-                                    int r9_hit, uint64_t ticks) {
-  uint16_t address_counter;
+static uint8_t video_do_rendering_tick(struct video_struct *p_video,
+                                       uint8_t horiz_counter,
+                                       uint32_t address_counter, int r0_hit,
+                                       int is_odd_tick) {
   int r1_hit;
   uint8_t data;
   int this_external_dispen;
+  uint8_t external_RA;
 
-  if (!*p_is_render_prepared) {
-    render_prepare(p_video->p_render);
-
-    *p_is_render_prepared = 1;
-  }
+  /* The CRTC loop doesn't mask its count. */
+  address_counter &= 0x3FFF;
 
   r1_hit =
       (horiz_counter == p_video->crtc_registers[k_crtc_reg_horiz_displayed]);
-
-  if (r1_hit && r9_hit) {
-    p_video->address_counter_saved = p_video->address_counter;
-  }
 
   if (r1_hit || r0_hit) {
     p_video->display_enable_bits &= ~k_video_display_enable_horiz;
@@ -529,22 +635,23 @@ static void video_do_rendering_tick(struct video_struct *p_video,
   this_external_dispen = p_video->dispen_shifts[p_video->skew_dispen_index];
   /* TODO: only call these if DISPEN changed? */
   render_set_DISPEN(p_video->p_render, this_external_dispen);
-  /* The IC15 latch only lets DISPEN through if teletext linear addressing
-   * is in effect.
-   */
-  this_external_dispen &= !!(p_video->address_counter & 0x2000);
-  teletext_DISPEN_changed(p_video->p_teletext, this_external_dispen);
 
   if (!p_video->cursor_disabled) {
     uint32_t cursor_addr =
         (p_video->crtc_registers[k_crtc_reg_cursor_high] << 8);
     cursor_addr |= p_video->crtc_registers[k_crtc_reg_cursor_low];
 
-    if ((p_video->address_counter == cursor_addr) &&
+    uint64_t cursor_frames = p_video->crtc_frames;
+#ifdef BEEBJIT_WEB_API
+    if (p_video->web_cursor_wall_clock)
+      cursor_frames = p_video->web_cursor_render_frames;
+#endif
+
+    if ((address_counter == cursor_addr) &&
         p_video->has_hit_cursor_line_start &&
         !p_video->has_hit_cursor_line_end &&
         (!p_video->cursor_flashing ||
-         (p_video->crtc_frames & p_video->cursor_flash_mask))) {
+         (cursor_frames & p_video->cursor_flash_mask))) {
       p_video->cursor_skew_counter = p_video->cursor_skew;
     }
     if (p_video->cursor_skew_counter >= 0) {
@@ -563,23 +670,41 @@ static void video_do_rendering_tick(struct video_struct *p_video,
     }
   }
 
-  address_counter = p_video->address_counter;
-  data = video_read_data_byte(
-      p_video, ticks, address_counter, p_video->scanline_counter,
-      p_video->screen_wrap_add, (p_video->video_ula_control & k_ula_teletext));
-  render_render(p_video->p_render, data, address_counter, ticks);
+  external_RA = p_video->scanline_counter;
+  if (p_video->is_interlace_sync_and_video) {
+    external_RA |= p_video->is_odd_frame;
+  }
 
-  address_counter++;
-  address_counter &= 0x3FFF;
-  p_video->address_counter = address_counter;
+  data = video_read_data_byte(p_video, is_odd_tick, address_counter,
+                              external_RA, p_video->screen_wrap_add);
+  if (!is_odd_tick) {
+    uint8_t data_teletext = data;
+    int dispen_teletext = this_external_dispen;
+    /* Always crank the teletext data pipeline, because we can flip bitmap ->
+     * teletext at any time, including in the middle of a scanline.
+     */
+    /* The IC15 latch only lets DISPEN and data through if teletext linear
+     * addressing is in effect.
+     */
+    if (!(address_counter & 0x2000)) {
+      data_teletext = 0;
+      dispen_teletext = 0;
+    }
+    teletext_data(p_video->p_teletext, data_teletext, dispen_teletext);
+  }
+
+  return data;
 }
 
 void video_advance_crtc_timing(struct video_struct *p_video) {
   uint64_t ticks;
   uint64_t ticks_target;
   uint8_t r0;
+  uint8_t r1;
   uint8_t horiz_counter;
-  uint32_t start_of_line_state_checks;
+  uint32_t address_counter;
+  uint32_t special_checks;
+  int is_1MHz;
 
   int r4_hit;
   int r5_hit;
@@ -594,7 +719,6 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
       (p_video->crtc_registers[k_crtc_reg_lines_per_character] &
        p_video->scanline_mask);
   int is_render_prepared = 0;
-  uint64_t ticks_inc = 1;
 
   if (p_video->externally_clocked) {
     return;
@@ -618,94 +742,136 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
 
   assert((ticks_target - ticks) < INT_MAX);
 
-  if (!p_video->is_ula_clock_fast) {
-    /* If we're advancing from an odd clock, pretend to start 1 cycle sooner in
-     * order to get aligned to 1MHz.
-     */
-    ticks &= ~1ull;
-    /* If we're advancing to an odd clock, stop on the 1MHz boundary before. */
-    ticks_target &= ~1ull;
-    /* 1MHz mode => CRTC ticks pass at half rate. This double increment also
-     * makes sure we're only advance to an even clock.
-     */
-    ticks_inc = 2;
-  }
+  is_1MHz = !p_video->is_ula_clock_fast;
 
-  start_of_line_state_checks = p_video->start_of_line_state_checks;
+  special_checks = p_video->special_checks;
   r0 = p_video->crtc_registers[k_crtc_reg_horiz_total];
+  r1 = p_video->crtc_registers[k_crtc_reg_horiz_displayed];
   horiz_counter = p_video->horiz_counter;
+  address_counter = p_video->address_counter;
 
   goto check_r6;
 
   while (ticks < ticks_target) {
-    int r0_hit;
+    int r0_hit = (horiz_counter == r0);
 
-    if (start_of_line_state_checks) {
-      if (start_of_line_state_checks & 8) {
-        /* It's unclear what exactly goes on here. Currently it's just here to
-         * delay end of frame so that end of frame can only fire in a single
-         * scanline if R0>=3 (4 clocks). This matches testing against a real
-         * Hitachi 6845 in a beeb.
-         */
-        if (p_video->is_end_of_vert_adjust_latched) {
-          p_video->is_end_of_frame_latched = 1;
-        }
-        start_of_line_state_checks &= ~8;
+    if (OS_UNLIKELY(p_video->is_rendering_active)) {
+      struct render_struct *p_render = p_video->p_render;
+
+      if (!is_render_prepared) {
+        render_prepare(p_render);
+        is_render_prepared = 1;
       }
-      if (start_of_line_state_checks & 4) {
-        /* One tick after the end-of-main check is the end-of-vert-adjust
-         * check.
-         */
-        if (p_video->is_end_of_main_latched) {
-          if (r5_hit) {
-            p_video->is_end_of_vert_adjust_latched = 1;
-          } else if (!p_video->is_in_vert_adjust) {
-            p_video->is_vert_adjust_pending = 1;
+
+      if (!is_1MHz || !(ticks & 1)) {
+        p_video->data_byte = video_do_rendering_tick(
+            p_video, horiz_counter, address_counter, r0_hit, (ticks & 1));
+      }
+
+      render_render(p_render, p_video->data_byte, (ticks & 1));
+    }
+
+    ticks++;
+
+    /* At 1MHz, the CRTC only ticks on odd ticks: here, ticks has just been
+     * incremented, so it's odd after an even tick.
+     */
+    if (is_1MHz && (ticks & 1)) {
+      continue;
+    }
+
+    if (OS_UNLIKELY(special_checks)) {
+      /* At the start of a scanline with nothing to check along it, and not
+       * rendering, only the counters move until the line's last tick. So jump
+       * to it, if this advance reaches it. The new line checks must be no-ops:
+       * not at the end of the frame.
+       */
+      if (((special_checks & ~16) == 1) && (horiz_counter == 0) && (r0 >= 4) &&
+          !p_video->is_rendering_active && !(r4_hit && r9_hit) &&
+          !p_video->is_end_of_main_latched &&
+          !p_video->is_end_of_vert_adjust_latched) {
+        /* This tick is C0=0; the jump covers C0=1 to R0-1. */
+        uint64_t skip_ticks = ((uint64_t)(r0 - 1) << is_1MHz);
+        if ((ticks + skip_ticks) <= ticks_target) {
+          if ((special_checks & 16) && (r1 < r0)) {
+            p_video->address_counter_saved = (address_counter + r1);
           }
+          special_checks &= ~15;
+          horiz_counter = r0;
+          address_counter += r0;
+          ticks += skip_ticks;
+          continue;
         }
-        start_of_line_state_checks &= ~4;
-        start_of_line_state_checks |= 8;
       }
-      if (start_of_line_state_checks & 2) {
-        /* One tick after the new line (typically C0=1), end-of-main is
-         * checked and latched.
-         */
-        if (r4_hit && r9_hit) {
-          p_video->is_end_of_main_latched = 1;
+      /* The checks in the ticks after a new line starts. Skip them as a group,
+       * as the other checks can be on for a whole line.
+       */
+      if (special_checks & 15) {
+        if (special_checks & 8) {
+          /* It's unclear what exactly goes on here. Currently it's just here to
+           * delay end of frame so that end of frame can only fire in a single
+           * scanline if R0>=3 (4 clocks). This matches testing against a real
+           * Hitachi 6845 in a beeb.
+           */
+          if (p_video->is_end_of_vert_adjust_latched) {
+            p_video->is_end_of_frame_latched = 1;
+          }
+          special_checks &= ~8;
         }
-        start_of_line_state_checks &= ~2;
-        start_of_line_state_checks |= 4;
+        if (special_checks & 4) {
+          /* One tick after the end-of-main check is the end-of-vert-adjust
+           * check.
+           */
+          if (p_video->is_end_of_main_latched) {
+            if (r5_hit) {
+              p_video->is_end_of_vert_adjust_latched = 1;
+            } else if (!p_video->is_in_vert_adjust &&
+                       !p_video->in_dummy_raster) {
+              p_video->is_vert_adjust_pending = 1;
+            }
+          }
+          special_checks &= ~4;
+          special_checks |= 8;
+        }
+        if (special_checks & 2) {
+          /* One tick after the new line (typically C0=1), end-of-main is
+           * checked and latched.
+           */
+          if (r4_hit && r9_hit) {
+            p_video->is_end_of_main_latched = 1;
+          }
+          special_checks &= ~2;
+          special_checks |= 4;
+        }
+        if (special_checks & 1) {
+          special_checks &= ~1;
+          special_checks |= 2;
+        }
       }
-      if (start_of_line_state_checks & 1) {
-        start_of_line_state_checks &= ~1;
-        start_of_line_state_checks |= 2;
+      if ((special_checks & 16) && (horiz_counter == r1)) {
+        p_video->address_counter_saved = address_counter;
       }
-    }
-
-    r0_hit = (horiz_counter == r0);
-    if (p_video->is_rendering_active) {
-      video_do_rendering_tick(p_video, &is_render_prepared, horiz_counter,
-                              r0_hit, r9_hit, ticks);
-    }
-
-    /* Wraps 0xFF -> 0; uint8_t type. */
-    horiz_counter++;
-
-    if (r7_hit || p_video->is_even_vsync) {
-      if (horiz_counter == p_video->half_r0) {
+      /* Ahead of C0 incrementing, below. */
+      if ((special_checks & 32) &&
+          ((uint8_t)(horiz_counter + 1) == p_video->half_r0)) {
         if (!p_video->had_even_vsync_this_row) {
           p_video->had_even_vsync_this_row = 1;
           p_video->is_even_vsync = 1;
         } else if (p_video->vsync_scanline_counter == 0) {
           p_video->is_even_vsync = 0;
         }
-        video_update_VSYNC(p_video, (ticks + ticks_inc));
+        video_update_VSYNC(p_video, ticks);
       }
     }
 
-    ticks += ticks_inc;
+    /* Wraps 0xFF -> 0; uint8_t type. */
+    horiz_counter++;
+    /* Ticked whether rendering or not, so the light pen sees the same. Masked
+     * to 14 bits when read.
+     */
+    address_counter++;
 
-    if (!r0_hit) {
+    if (OS_LIKELY(!r0_hit)) {
       continue;
     }
 
@@ -713,7 +879,7 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
     horiz_counter = 0;
     p_video->display_enable_bits |= k_video_display_enable_horiz;
     /* Start the new line state check chain. */
-    start_of_line_state_checks |= 1;
+    special_checks |= 1;
 
     p_video->is_first_frame_scanline = 0;
     if (p_video->scanline_counter ==
@@ -739,7 +905,7 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
       p_video->scanline_counter &= p_video->scanline_mask;
     }
     /* The saved counter will have been advanced at r1 hit if r9 was hit. */
-    p_video->address_counter = p_video->address_counter_saved;
+    address_counter = p_video->address_counter_saved;
 
     if (r9_hit && !p_video->is_in_vert_adjust) {
       p_video->has_hit_cursor_line_start = 0;
@@ -754,8 +920,9 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
     /* End-of-line state transitions. */
     if (p_video->in_dummy_raster) {
       p_video->horiz_counter = horiz_counter;
-      p_video->start_of_line_state_checks = start_of_line_state_checks;
+      p_video->special_checks = special_checks;
       video_start_new_frame(p_video);
+      address_counter = p_video->address_counter;
       goto check_r7;
     } else if (p_video->is_vert_adjust_pending) {
       p_video->is_vert_adjust_pending = 0;
@@ -765,8 +932,9 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
         p_video->in_dummy_raster = 1;
       } else {
         p_video->horiz_counter = horiz_counter;
-        p_video->start_of_line_state_checks = start_of_line_state_checks;
+        p_video->special_checks = special_checks;
         video_start_new_frame(p_video);
+        address_counter = p_video->address_counter;
         goto check_r7;
       }
     }
@@ -798,29 +966,33 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
       }
       video_update_VSYNC(p_video, ticks);
     }
+    special_checks &= ~32;
+    if (r7_hit || p_video->is_even_vsync) {
+      special_checks |= 32;
+    }
 
     if (p_video->is_rendering_active) {
+      /* NOTE: we don't quite model correctly here. We increment the scanline
+       * counter by 2 in ISV mode, but the chip increments the scanline counter
+       * by 1 always, and shifts the counter left to form the external RA when
+       * in ISV mode.
+       */
+      uint8_t external_RA = p_video->scanline_counter;
+      int do_teletext_deinterlace = 0;
+      if (p_video->is_interlace_sync_and_video) {
+        external_RA |= p_video->is_odd_frame;
+        do_teletext_deinterlace =
+            (p_video->crtc_registers[k_crtc_reg_vert_total] >=
+             p_video->crtc_registers[k_crtc_reg_vert_displayed]);
+      }
+
       if (p_video->scanline_counter == p_video->cursor_start_line) {
         p_video->has_hit_cursor_line_start = 1;
       }
 
-      if (p_video->is_interlace_sync_and_video) {
-        assert(p_video->is_interlace);
-        /* NOTE: it's not clear if the 6845 internally counts interlace odd
-         * frame row addresses as 1..3..5..7.. or not. For now, we still count
-         * 0..2..4.. for odd and even frames, and inform the SAA5050 differently
-         * for interlace odd frames.
-         */
-        teletext_RA_ISV_changed(
-            p_video->p_teletext, p_video->is_odd_frame,
-            (p_video->crtc_registers[k_crtc_reg_vert_total] >=
-             p_video->crtc_registers[k_crtc_reg_vert_displayed]));
-      } else {
-        teletext_RA_ISV_changed(p_video->p_teletext, p_video->scanline_counter,
-                                0);
-      }
-
-      render_set_RA(p_video->p_render, p_video->scanline_counter);
+      teletext_RA_ISV_changed(p_video->p_teletext, external_RA,
+                              do_teletext_deinterlace);
+      render_set_RA(p_video->p_render, external_RA);
     }
 
     r4_hit = (p_video->vert_counter ==
@@ -828,10 +1000,15 @@ void video_advance_crtc_timing(struct video_struct *p_video) {
     r5_hit = (p_video->vert_adjust_counter ==
               p_video->crtc_registers[k_crtc_reg_vert_adjust]);
     r9_hit = (p_video->scanline_counter == effective_r9);
+    special_checks &= ~16;
+    if (r9_hit) {
+      special_checks |= 16;
+    }
   }
 
   p_video->horiz_counter = horiz_counter;
-  p_video->start_of_line_state_checks = start_of_line_state_checks;
+  p_video->address_counter = address_counter;
+  p_video->special_checks = special_checks;
   p_video->prev_system_ticks = curr_system_ticks;
   p_video->num_crtc_advances++;
 }
@@ -1035,6 +1212,29 @@ static void video_update_timer(struct video_struct *p_video) {
                                timer_value);
 }
 
+static void video_set_address_counter_at_vsync(struct video_struct *p_video) {
+  /* The timer's jumps skip stepping the CRTC, so set the address counter as
+   * stepping would have, in the vsync row: from the frame start address, each
+   * row before it latched R1 further (if R1 was hit), and then C0 along.
+   */
+  uint32_t r1 = p_video->crtc_registers[k_crtc_reg_horiz_displayed];
+  uint32_t address;
+
+  if (p_video->has_skipped_frame_start_address) {
+    address = p_video->skipped_frame_start_address;
+    p_video->has_skipped_frame_start_address = 0;
+  } else {
+    address = (p_video->crtc_registers[k_crtc_reg_mem_addr_high] << 8);
+    address |= p_video->crtc_registers[k_crtc_reg_mem_addr_low];
+  }
+
+  if (r1 <= p_video->crtc_registers[k_crtc_reg_horiz_total]) {
+    address += (p_video->crtc_registers[k_crtc_reg_vert_sync_position] * r1);
+  }
+  p_video->address_counter_saved = (address & 0x3FFF);
+  p_video->address_counter = ((address + p_video->horiz_counter) & 0x3FFF);
+}
+
 static uint32_t video_jump_to_vsync_start(struct video_struct *p_video) {
   uint32_t crtc_ticks;
   uint32_t r0;
@@ -1068,6 +1268,7 @@ static uint32_t video_jump_to_vsync_start(struct video_struct *p_video) {
   }
   p_video->vsync_scanline_counter = p_video->vsync_pulse_width;
   p_video->scanline_counter = 0;
+  video_set_address_counter_at_vsync(p_video);
 
   r0 = p_video->crtc_registers[k_crtc_reg_horiz_total];
   crtc_ticks = (p_video->vsync_pulse_width * (r0 + 1));
@@ -1097,6 +1298,11 @@ static uint32_t video_jump_to_vsync_end(struct video_struct *p_video) {
     p_video->had_even_vsync_this_row = 1;
     p_video->is_even_vsync = 1;
   }
+  /* Still in the vsync row, so on from its start address. R12/R13 may have
+   * changed since vsync start, but for the next frame.
+   */
+  p_video->address_counter =
+      ((p_video->address_counter_saved + p_video->horiz_counter) & 0x3FFF);
 
   r0 = p_video->crtc_registers[k_crtc_reg_horiz_total];
   crtc_ticks = p_video->frame_crtc_ticks;
@@ -1202,13 +1408,13 @@ static void video_CB2_changed_callback(void *p, int level, int output) {
   }
 
   p_video = (struct video_struct *)p;
-  address_counter = p_video->address_counter;
 
   /* If the system VIA configures CB2 to an output and flips it low -> high,
    * the CRTC thinks it sees a real light pen pulse.
    * Needed by Pharoah's Curse to start.
    */
   video_advance_crtc_timing(p_video);
+  address_counter = (p_video->address_counter & 0x3FFF);
 
   p_video->crtc_registers[k_crtc_reg_light_pen_high] = (address_counter >> 8);
   p_video->crtc_registers[k_crtc_reg_light_pen_low] = (address_counter & 0xFF);
@@ -1216,10 +1422,19 @@ static void video_CB2_changed_callback(void *p, int level, int output) {
 
 static void video_PCR_changed_callback(void *p, uint8_t pcr) {
   struct video_struct *p_video = (struct video_struct *)p;
+  int via_ca1_irq_level = (pcr & 0x01);
+
+  /* Only the CA1 edge (vsync raise or lower) matters to the video timer. */
+  if (via_ca1_irq_level == p_video->via_ca1_irq_level) {
+    return;
+  }
 
   video_advance_crtc_timing(p_video);
-
-  p_video->via_ca1_irq_level = (pcr & 0x01);
+  p_video->via_ca1_irq_level = via_ca1_irq_level;
+  /* The video timer may still be set to fire e.g. at vsync lower, but the
+   * vsync raise may now be the significant moment. Recalculate the timer.
+   */
+  video_update_timer(p_video);
 }
 
 static void video_recalculate_framing_sanity(struct video_struct *p_video) {
@@ -1235,11 +1450,12 @@ static void video_recalculate_framing_sanity(struct video_struct *p_video) {
   if (r0 < 3) {
     sane = 0;
   }
-  /* Make sure vsync pulse width fits within one character row (which is
-   * restricted to being 4 lines or more below.
+  /* Make sure vsync ends before the last scanline of its character row (which
+   * is restricted to being 4 lines or more below), so the timer's jumps never
+   * skip the R1 latch on that scanline.
    */
   assert(p_video->vsync_pulse_width != 0);
-  if (p_video->vsync_pulse_width > 3) {
+  if (p_video->vsync_pulse_width > 2) {
     sane = 0;
   }
   /* R4 > R7 > R6. */
@@ -1362,8 +1578,6 @@ video_create(uint8_t *p_bbc_mem, uint8_t *p_shadow_mem, int externally_clocked,
   p_video->log_timer = util_has_option(p_options->p_log_flags, "video:timer");
   p_video->opt_is_show_frame_boundaries =
       util_has_option(p_options->p_opt_flags, "video:frame-boundaries");
-  p_video->opt_is_hack_legacy_quest_cap =
-      util_has_option(p_options->p_opt_flags, "video:hack-legacy-quest-cap");
   p_video->opt_is_hack_legacy_shift_mode7 =
       util_has_option(p_options->p_opt_flags, "video:hack-legacy-shift-mode7");
   p_video->opt_is_always_render =
@@ -1417,6 +1631,101 @@ void video_set_nula(struct video_struct *p_video, int is_nula) {
   p_video->is_nula = is_nula;
 }
 
+void video_set_headless(struct video_struct *p_video, int is_headless) {
+  p_video->is_headless = is_headless;
+}
+
+int video_is_headless(struct video_struct *p_video) {
+  return p_video->is_headless;
+}
+
+#ifdef BEEBJIT_WEB_API
+/* Enable the actual cycle-clocked renderer at a safe slice boundary.
+ * The first flyback after attachment is a warm-up; the embedding bridge
+ * publishes only complete subsequent frames. */
+void video_web_enable(struct video_struct* p_video, int enabled) {
+  video_advance_crtc_timing(p_video);
+  p_video->web_render_enabled = enabled;
+  p_video->is_headless = !enabled;
+  if (enabled) {
+    if (!render_has_buffer(p_video->p_render))
+      render_create_internal_buffer(p_video->p_render);
+    render_clear_buffer(p_video->p_render);
+    render_set_beam_pos(p_video->p_render, 0, 64);
+    p_video->is_rendering_active = 1;
+  } else {
+    p_video->is_rendering_active = 0;
+  }
+  p_video->is_wall_time_vsync_hit = 0;
+  video_update_timer(p_video);
+}
+
+/* Fast interactive mode uses the core's wall-vsync render gating; the
+ * CRTC and its IRQ still follow guest cycles. Restoring accurate mode
+ * restarts continuous rendering, with the embedding layer discarding
+ * the first partial frame. */
+void video_web_set_fast(struct video_struct* p_video, int fast) {
+  if (fast) {
+    if (!p_video->web_cursor_wall_clock) {
+      /* Preserve the visible phase when changing pace. Do not touch the
+       * emulated CRTC frame counter (it also controls field parity). */
+      p_video->web_cursor_frames = (uint32_t)p_video->crtc_frames;
+      p_video->web_cursor_render_frames = p_video->web_cursor_frames;
+      p_video->web_cursor_us = 0;
+      p_video->web_cursor_wall_clock = 1;
+    }
+    p_video->web_render_enabled = 0;
+  } else {
+    p_video->web_cursor_wall_clock = 0;
+    if (!p_video->is_headless) video_web_enable(p_video, 1);
+  }
+}
+
+void video_web_advance_clock(struct video_struct* p_video, uint32_t us) {
+  if (!p_video->web_cursor_wall_clock) return;
+  p_video->web_cursor_us += us;
+  while (p_video->web_cursor_us >= k_video_us_per_vsync) {
+    p_video->web_cursor_us -= k_video_us_per_vsync;
+    ++p_video->web_cursor_frames;
+  }
+}
+#endif
+
+void video_set_framestop_callback(struct video_struct *p_video,
+                                  void (*p_framestop_callback)(void *p),
+                                  void *p_framestop_object) {
+  /* Catch up the CRTC so the vsync count is current. This also drops the
+   * timer out of any fast frame skipping mode, which must happen before
+   * rendering is forced active below.
+   */
+  video_advance_crtc_timing(p_video);
+
+  p_video->p_framestop_callback = p_framestop_callback;
+  p_video->p_framestop_object = p_framestop_object;
+
+  /* The first framestop is at the second frame end from now. The next vsync
+   * raise does a warm-up paint, and the frame after it is fully rendered.
+   */
+  p_video->framestop_num_vsyncs = (p_video->num_vsyncs + 2);
+
+  /* Headless has no render buffer until it's needed. */
+  if ((p_framestop_callback != NULL) && !render_has_buffer(p_video->p_render)) {
+    render_create_internal_buffer(p_video->p_render);
+  }
+
+  /* If rendering is inactive, make it active now, so that the next vsync
+   * raise does a (synchronous) warm-up paint. The beam position is junk until
+   * then, but it needs to be low enough that the vsync isn't ignored; see
+   * render_vsync(). Rendering then stays active until framestop is turned off;
+   * see video_check_go_inactive().
+   */
+  if ((p_framestop_callback != NULL) && !p_video->externally_clocked &&
+      !p_video->is_rendering_active) {
+    render_set_beam_pos(p_video->p_render, 0, 64);
+    p_video->is_rendering_active = 1;
+  }
+}
+
 void video_IC32_updated(struct video_struct *p_video, uint8_t IC32) {
   uint32_t screen_wrap_add;
 
@@ -1456,12 +1765,18 @@ void video_IC32_updated(struct video_struct *p_video, uint8_t IC32) {
   p_video->screen_wrap_add = screen_wrap_add;
 }
 
-void video_shadow_mode_updated(struct video_struct *p_video,
-                               int is_shadow_displayed) {
+void video_mem_mode_updated(struct video_struct *p_video, uint8_t romsel,
+                            uint8_t acccon) {
   if (p_video->is_rendering_active) {
     video_advance_crtc_timing(p_video);
   }
-  p_video->is_shadow_displayed = is_shadow_displayed;
+  if ((acccon & 0x01) ^ ((acccon & 0x04) >> 2)) {
+    p_video->p_mem_base = p_video->p_shadow_mem;
+  } else {
+    p_video->p_mem_base = p_video->p_bbc_mem;
+  }
+  p_video->romsel = romsel;
+  p_video->acccon = acccon;
 }
 
 static void video_ula_set_control(struct video_struct *p_video, uint8_t val) {
@@ -1475,7 +1790,9 @@ static void video_ula_power_on_reset(struct video_struct *p_video) {
   (void)memset(&p_video->ula_palette, '\0', sizeof(p_video->ula_palette));
   p_video->screen_wrap_add = 0;
   p_video->clock_tick_shift = 1;
-  p_video->is_shadow_displayed = 0;
+  p_video->p_mem_base = p_video->p_bbc_mem;
+  p_video->romsel = 0;
+  p_video->acccon = 0;
   p_video->nula_pending_palette = -1;
 }
 
@@ -1544,6 +1861,10 @@ static void video_crtc_power_on_reset(struct video_struct *p_video) {
 
   /* CRTC non-register state. */
   p_video->crtc_frames = 0;
+#ifdef BEEBJIT_WEB_API
+  p_video->web_cursor_frames = p_video->web_cursor_us = 0;
+  p_video->web_cursor_render_frames = 0;
+#endif
   p_video->is_odd_frame = 0;
   p_video->horiz_counter = 0;
   p_video->scanline_counter = 0;
@@ -1553,6 +1874,7 @@ static void video_crtc_power_on_reset(struct video_struct *p_video) {
   p_video->hsync_tick_counter = 0;
   p_video->address_counter = 0;
   p_video->address_counter_saved = 0;
+  p_video->has_skipped_frame_start_address = 0;
   p_video->is_vert_adjust_pending = 0;
   p_video->is_in_vert_adjust = 0;
   p_video->in_vsync = 0;
@@ -1568,7 +1890,7 @@ static void video_crtc_power_on_reset(struct video_struct *p_video) {
   p_video->is_end_of_main_latched = 0;
   p_video->is_end_of_vert_adjust_latched = 0;
   p_video->is_end_of_frame_latched = 0;
-  p_video->start_of_line_state_checks = 1;
+  p_video->special_checks = 1;
   p_video->is_first_frame_scanline = 1;
   p_video->last_vsync_raise_ticks = -1;
   p_video->last_vsync_lower_ticks = -1;
@@ -1647,7 +1969,7 @@ void video_apply_wall_time_delta(struct video_struct *p_video, uint64_t delta) {
   via_set_CA1(p_system_via, 1);
   p_video->num_vsyncs++;
 
-  if (!render_has_buffer(p_video->p_render)) {
+  if (p_video->is_headless && (p_video->p_framestop_callback == NULL)) {
     return;
   }
 
@@ -1686,6 +2008,8 @@ void video_render_full_frame(struct video_struct *p_video) {
   uint32_t hsync_pulse_ticks =
       (p_video->hsync_pulse_width << p_video->clock_tick_shift);
   int is_teletext = (*p_ula_control & k_ula_teletext);
+  int is_1MHz = !p_video->is_ula_clock_fast;
+  uint32_t num_cols_2MHz;
 
   assert(p_video->externally_clocked);
 
@@ -1704,6 +2028,12 @@ void video_render_full_frame(struct video_struct *p_video) {
     num_pre_cols = (horiz_total - p_regs[k_crtc_reg_horiz_position]);
   }
 
+  num_cols_2MHz = num_cols;
+  if (is_1MHz) {
+    num_pre_cols *= 2;
+    num_cols_2MHz *= 2;
+  }
+
   render_prepare(p_render);
   render_vsync(p_render);
   render_set_DISPEN(p_render, 0);
@@ -1715,34 +2045,40 @@ void video_render_full_frame(struct video_struct *p_video) {
   }
   for (i_rows = 0; i_rows < num_rows; ++i_rows) {
     for (i_lines = 0; i_lines < num_lines; ++i_lines) {
+      uint8_t data = 0;
       render_set_RA(p_render, i_lines);
       crtc_line_address = (crtc_start_address + (i_rows * num_cols));
       for (i_cols = 0; i_cols < num_pre_cols; ++i_cols) {
-        render_render(p_render, 0x00, 0, 0);
+        render_render(p_render, 0x00, (i_cols & 1));
       }
       render_set_DISPEN(p_render, 1);
-      teletext_DISPEN_changed(p_teletext, 1);
-      for (i_cols = 0; i_cols < num_cols; ++i_cols) {
-        uint8_t data;
+      for (i_cols = 0; i_cols < num_cols_2MHz; ++i_cols) {
+        int is_odd_tick = (i_cols & 1);
         crtc_line_address &= 0x3FFF;
-        data = video_read_data_byte(p_video, 0, crtc_line_address, i_lines,
-                                    screen_wrap_add, is_teletext);
-        render_render(p_render, data, crtc_line_address, 0);
-        crtc_line_address++;
+        if (!is_1MHz || !is_odd_tick) {
+          data = video_read_data_byte(p_video, is_odd_tick, crtc_line_address,
+                                      i_lines, screen_wrap_add);
+          teletext_data(p_teletext, data, 1);
+          crtc_line_address++;
+        }
+        render_render(p_render, data, is_odd_tick);
       }
       if (is_teletext) {
-        /* Send along three extra characters, because the teletext display
+        /* Send along four extra characters, because the teletext display
          * path is pipelined, and three behind.
+         * DISPEN is set for the first, lowered for the remaining because
+         * the DISPEN pipeline is a different depth.
+         * TODO: I don't quite understand why this is the magic that works!
          */
-        for (i_cols = 0; i_cols < 3; ++i_cols) {
-          render_render(p_render, 0x00, 0, 0);
+        for (i_cols = 0; i_cols < 8; ++i_cols) {
+          if (!(i_cols & 1)) {
+            teletext_data(p_teletext, 0, (i_cols == 0));
+          }
+          render_render(p_render, 0x00, (i_cols & 1));
         }
       }
       render_set_DISPEN(p_render, 0);
-      teletext_DISPEN_changed(p_teletext, 0);
       (void)render_hsync(p_render, hsync_pulse_ticks);
-      teletext_DISPEN_changed(p_teletext, 1);
-      teletext_DISPEN_changed(p_teletext, 0);
     }
   }
 }
@@ -1957,6 +2293,26 @@ void video_crtc_write_address(struct video_struct *p_video, uint8_t addr,
   p_video->crtc_address_register = val;
 }
 
+static int video_is_jumped_frame_start_skipped(struct video_struct *p_video) {
+  /* With the timer jumping and the CRTC at vsync end, whether the next frame
+   * start has gone by. It's R7 rows before the next vsync start, which is a
+   * half line in on interlace frames that start vsync mid-line.
+   */
+  uint64_t ticks = timing_get_scaled_total_timer_ticks(p_video->p_timing);
+  uint32_t r0_plus_1 = (p_video->crtc_registers[k_crtc_reg_horiz_total] + 1);
+  uint32_t r7 = p_video->crtc_registers[k_crtc_reg_vert_sync_position];
+  uint32_t frame_crtc_ticks = p_video->frame_crtc_ticks;
+
+  frame_crtc_ticks -= (p_video->vsync_pulse_width * r0_plus_1);
+  frame_crtc_ticks -= (r7 * video_get_scanlines_per_row(p_video) * r0_plus_1);
+  if (p_video->is_interlace && !(p_video->crtc_frames & 1)) {
+    frame_crtc_ticks -= p_video->half_r0;
+  }
+  ticks -= p_video->prev_system_ticks;
+
+  return (ticks >= ((uint64_t)frame_crtc_ticks << p_video->clock_tick_shift));
+}
+
 static void video_crtc_write_value(struct video_struct *p_video, uint8_t val) {
   uint8_t reg;
   uint64_t ticks;
@@ -1981,6 +2337,10 @@ static void video_crtc_write_value(struct video_struct *p_video, uint8_t val) {
       log_do_log_max_count(&p_video->log_count_horiz_total, k_log_video,
                            k_log_unusual, "horizontal total: %u", val);
     }
+    break;
+  /* R1 */
+  case k_crtc_reg_horiz_displayed:
+    does_not_change_framing = 1;
     break;
   /* R3 */
   case k_crtc_reg_sync_width:
@@ -2010,6 +2370,11 @@ static void video_crtc_write_value(struct video_struct *p_video, uint8_t val) {
     break;
   /* R6 */
   case k_crtc_reg_vert_displayed:
+    /* R6 changes framing: the Hitachi 6845 counts frames on the R6 hit, which
+     * selects the odd / even interlace frame. Moving R6 across the current
+     * vertical position mid-frame adds or drops a frame count, so the CRTC
+     * must be caught up before the change lands.
+     */
     mask = 0x7F;
     break;
   /* R7 */
@@ -2057,16 +2422,55 @@ static void video_crtc_write_value(struct video_struct *p_video, uint8_t val) {
     break;
   }
 
-  if (p_video->is_rendering_active || !does_not_change_framing) {
-    video_advance_crtc_timing(p_video);
+  val &= mask;
+
+  /* Rewriting a register with its current value doesn't change the CRTC, so
+   * don't recalculate the video timer: a recalculation away from an exact
+   * vsync tick drops the timer out of its fast frame-jumping mode for the
+   * rest of the frame, and several games rewrite R1 or R7 every frame from
+   * the vsync interrupt.
+   */
+  if (val == p_video->crtc_registers[reg]) {
+    assert(!p_video->is_interlace_sync_and_video ||
+           !(p_video->scanline_counter & 1));
+    return;
   }
 
-  p_video->crtc_registers[reg] = (val & mask);
+  /* R1 is latched at the end of each row for the next row's address, so catch
+   * up before it changes, even if not rendering: the light pen reads that
+   * address.
+   */
+  if (p_video->is_rendering_active || !does_not_change_framing ||
+      (reg == k_crtc_reg_horiz_displayed)) {
+    video_advance_crtc_timing(p_video);
+  } else if ((reg == k_crtc_reg_mem_addr_high) ||
+             (reg == k_crtc_reg_mem_addr_low)) {
+    /* R12/R13 are latched at frame start. Catching up would drop the timer out
+     * of jumping for the rest of the frame, and scrolling games write these
+     * every frame, so instead keep the latched value if a frame start has
+     * been skipped. From vsync start, the next frame start is still ahead.
+     */
+    int timer_fire_mode = p_video->timer_fire_mode;
+    if ((timer_fire_mode == k_video_timer_jump_to_vsync_raise) ||
+        (timer_fire_mode == k_video_timer_jump_full_frame)) {
+      if (!p_video->has_skipped_frame_start_address &&
+          video_is_jumped_frame_start_skipped(p_video)) {
+        uint32_t address =
+            (p_video->crtc_registers[k_crtc_reg_mem_addr_high] << 8);
+        address |= p_video->crtc_registers[k_crtc_reg_mem_addr_low];
+        p_video->skipped_frame_start_address = address;
+        p_video->has_skipped_frame_start_address = 1;
+      }
+    } else if (timer_fire_mode < k_video_timer_jump_to_vsync_lower) {
+      video_advance_crtc_timing(p_video);
+    }
+  }
+
+  p_video->crtc_registers[reg] = val;
 
   switch (reg) {
   case k_crtc_reg_horiz_total:
-    p_video->half_r0 =
-        ((p_video->crtc_registers[k_crtc_reg_horiz_total] + 1) / 2);
+    p_video->half_r0 = ((val + 1) / 2);
     break;
   case k_crtc_reg_sync_width:
     p_video->hsync_pulse_width = hsync_pulse_width;
@@ -2208,7 +2612,7 @@ void video_get_crtc_state(struct video_struct *p_video,
   *p_horiz_counter = p_video->horiz_counter;
   *p_scanline_counter = p_video->scanline_counter;
   *p_vert_counter = p_video->vert_counter;
-  *p_address_counter = (uint16_t)p_video->address_counter;
+  *p_address_counter = (uint16_t)(p_video->address_counter & 0x3FFF);
   *p_crtc_frames = p_video->crtc_frames;
   *p_is_in_vert_adjust = p_video->is_in_vert_adjust;
   *p_is_in_dummy_raster = p_video->in_dummy_raster;

@@ -130,3 +130,11 @@ asm_jit_enter(void* p_context,
 void
 asm_jit_interp_trampoline(void) {
 }
+
+/* The null backend never generates native compilation traps. */
+int
+asm_jit_handle_trap(uintptr_t* p_pc, uintptr_t* p_param) {
+  (void) p_pc;
+  (void) p_param;
+  return 0;
+}

@@ -4,6 +4,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <unistd.h>
 #include <sys/socket.h>
 
 void
@@ -43,6 +44,11 @@ os_channel_free_handles(intptr_t read1,
   if (ret != 0) {
     util_bail("close failed");
   }
+}
+
+intptr_t
+os_channel_get_poll_handle(intptr_t handle) {
+  return handle;
 }
 
 void

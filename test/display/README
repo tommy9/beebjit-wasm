@@ -4,6 +4,19 @@ tested pretty extensively.
 Copyrights remain with their respective authors.
 
 
+- andy_hazel_display.ssd
+By scarybeasts.
+Source at https://github.com/scarybeasts/misc/blob/master/misc/andy_hazel_display.asm
+Sets up a BBC Master to display shadow RAM from CRTC address $0000, which
+will display the ANDY and HAZEL memory regions.
+
+- isv_gfx_mode.ssd
+By scarybeasts.
+Source at https://github.com/scarybeasts/misc/blob/master/misc/isv_gfx_mode.asm
+Sets up interlace sync + video with a graphics mode.
+Locks to the odd frame in order to select only odd scanlines for sequential
+display.
+
 - LinearTTX.ssd
 By VectorEyes.
 Renders an animation in 2MHz bitmapped + linear addressing mode. Requires
@@ -49,6 +62,9 @@ Uses the video ULA teletext on/off toggle to perform per-line display blanking
 at 2MHz. Very sensitive to timing of when video ULA writes take effect.
 (Note that the correct rendering does feature 2 pixels of nonsense at the
 start of every scanline.)
+
+- teletext_bytes_pipeline.ssd
+Turns teletext on and off in the middle of a bitmapped display.
 
 - teletest_v1.ssd
 Various teletext tests.

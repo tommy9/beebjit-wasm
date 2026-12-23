@@ -9,9 +9,7 @@ void os_debug_trap(void) { /* __builtin_trap(); */ }
 
 void os_fault_platform_install_sigint_handler(void) {}
 
-void os_fault_register_handler(void (*p_fault_callback)(
-    uintptr_t *p_host_rip, uintptr_t host_fault_addr, int is_illegal,
-    int is_exec, int is_write, uintptr_t host_rdi)) {
+void os_fault_register_handler(os_fault_callback_t p_fault_callback) {
   (void)p_fault_callback;
 }
 

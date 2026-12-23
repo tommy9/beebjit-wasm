@@ -9,6 +9,11 @@
 #include "state_6502.h"
 #include "timing.h"
 #include "util.h"
+#ifdef __EMSCRIPTEN__
+#include "wasm_jit.h"
+#endif
+
+#include "os_compiler_hints.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -44,11 +49,18 @@ struct interp_struct {
   int callback_do_irq;
 
   uint64_t counter_bcd;
+#ifdef __EMSCRIPTEN__
+  struct wasm_jit* p_wasm_jit;
+#endif
 };
 
 static void interp_destroy(struct cpu_driver *p_cpu_driver) {
   assert(p_cpu_driver->p_funcs->get_flags(p_cpu_driver) & k_cpu_flag_exited);
 
+#ifdef __EMSCRIPTEN__
+  struct interp_struct* p_interp = (struct interp_struct*) p_cpu_driver;
+  if (p_interp->p_wasm_jit) wasm_jit_destroy(p_interp->p_wasm_jit);
+#endif
   util_free(p_cpu_driver);
 }
 
@@ -78,15 +90,16 @@ interp_set_memory_written_callback(struct cpu_driver *p_cpu_driver,
   p_interp->p_memory_written_callback_object = p_memory_written_callback_object;
 }
 
+static inline int interp_is_irq(struct state_6502 *p_state_6502, uint8_t intf) {
+  return (p_state_6502->abi_state.irq_fire &&
+          (!intf ||
+           state_6502_check_irq_firing(p_state_6502, k_state_6502_irq_nmi)));
+}
+
 static inline void interp_poll_irq_now(int *p_do_irq,
                                        struct state_6502 *p_state_6502,
                                        uint8_t intf) {
-  if (!p_state_6502->abi_state.irq_fire) {
-    return;
-  }
-
-  if (state_6502_check_irq_firing(p_state_6502, k_state_6502_irq_nmi) ||
-      !intf) {
+  if (interp_is_irq(p_state_6502, intf)) {
     *p_do_irq = 1;
   }
 }
@@ -100,6 +113,81 @@ static void interp_last_tick_callback(void *p) {
                       p_interp->callback_intf);
 }
 
+#ifdef __EMSCRIPTEN__
+static void interp_wasmjit_counters(struct cpu_driver* p_cpu_driver,
+                                     uint64_t* c1, uint64_t* c2) {
+  struct interp_struct* p_interp = (struct interp_struct*) p_cpu_driver;
+  wasm_jit_get_counters(p_interp->p_wasm_jit, c1, c2);
+}
+void interp_wasmjit_region_counters(struct cpu_driver* p_cpu_driver,
+                                      uint64_t* regions, uint64_t* cycles) {
+  struct interp_struct* p_interp = (struct interp_struct*)p_cpu_driver;
+  wasm_jit_get_region_counters(p_interp->p_wasm_jit, regions, cycles);
+}
+void interp_wasmjit_region_profile(struct cpu_driver* p_cpu_driver,
+                                    uint64_t* attempts, uint64_t* stale,
+                                    double* base_ms, double* region_ms) {
+  struct interp_struct* p_interp = (struct interp_struct*)p_cpu_driver;
+  struct wasm_jit* jit = p_interp->p_wasm_jit;
+  *attempts = jit->region_attempts;
+  *stale = jit->region_stale;
+  *base_ms = jit->baseline_compile_ms;
+  *region_ms = jit->region_compile_ms;
+}
+
+#ifdef WASM_DISPATCH_PROFILE
+void interp_wasmjit_dispatch_profile(struct cpu_driver* cpu) {
+  wasm_jit_dump_dispatch_profile(((struct interp_struct*)cpu)->p_wasm_jit);
+}
+#endif
+void interp_wasmjit_cyclic(struct cpu_driver* cpu, uint64_t* out, double* ms) {
+  struct wasm_jit* jit = ((struct interp_struct*)cpu)->p_wasm_jit;
+  out[0] = jit->cycle_compiled;
+  out[1] = jit->cycle_attempts;
+  out[2] = jit->cycle_calls;
+  out[3] = jit->cycle_success;
+  out[4] = jit->cycle_blocks;
+  out[5] = jit->cycle_laps;
+  out[6] = jit->cycle_multi;
+  out[7] = jit->cycle_guest_cycles;
+  out[8] = jit->cycle_stale;
+  out[9] = jit->cycle_retired;
+  out[10] = jit->cycle_max_blocks;
+  out[11] = jit->cycle_regions;
+  for (unsigned i = 0; i < 3; ++i) out[12+i] = jit->cycle_sizes[i];
+  *ms = jit->cycle_compile_ms;
+}
+void interp_wasmjit_chaining(struct cpu_driver* cpu, uint64_t* out, double* ms) {
+  struct wasm_jit* jit = ((struct interp_struct*)cpu)->p_wasm_jit;
+  out[0] = jit->pairs;
+  out[1] = jit->pair_attempts;
+  out[2] = jit->pair_calls;
+  out[3] = jit->pair_double;
+  out[4] = jit->pair_cycles;
+  out[5] = jit->pair_stale;
+  out[6] = jit->pair_retired;
+  out[7] = jit->region_pairs;
+  out[8] = jit->pair_region_calls;
+  out[9] = jit->pair_region_cycles;
+  *ms = jit->pair_compile_ms;
+}
+void interp_wasmjit_liveness(struct cpu_driver* cpu, uint64_t* out) {
+  struct wasm_jit* jit = ((struct interp_struct*)cpu)->p_wasm_jit;
+  out[0] = jit->eliminated_effects;
+  out[1] = jit->eliminated_bytes;
+}
+
+void interp_wasmjit_region_adaptive(struct cpu_driver* cpu, uint64_t* out) {
+  struct wasm_jit* jit = ((struct interp_struct*)cpu)->p_wasm_jit;
+  out[0] = jit->region_accepted;
+  out[1] = jit->region_retired;
+  out[2] = jit->region_retried;
+  out[3] = jit->region_unstable;
+  out[4] = jit->region_budget_skips;
+}
+
+#endif
+
 static void interp_init(struct cpu_driver *p_cpu_driver) {
   struct interp_struct *p_interp = (struct interp_struct *)p_cpu_driver;
   struct memory_access *p_memory_access =
@@ -112,6 +200,39 @@ static void interp_init(struct cpu_driver *p_cpu_driver) {
   p_funcs->get_address_info = interp_get_address_info;
   p_funcs->set_memory_written_callback = interp_set_memory_written_callback;
 
+#ifdef __EMSCRIPTEN__
+  if (p_cpu_driver->p_extra->type == k_cpu_mode_wasmjit) {
+    const char* opts = p_cpu_driver->p_extra->p_options->p_opt_flags;
+    uint32_t region_hot = 8192;
+    (void)util_get_u32_option(&region_hot, opts, "wasm:region-hot=");
+    if (region_hot < 256) region_hot = 256;
+    if (region_hot > 65535) region_hot = 65535;
+    uint32_t gain = 125;
+    (void)util_get_u32_option(&gain, opts, "wasm:region-gain=");
+    if (gain < 100) gain = 100;
+    if (gain > 400) gain = 400;
+    uint32_t chain_hot = 64;
+    (void)util_get_u32_option(&chain_hot, opts, "wasm:chain-hot=");
+    if (chain_hot < 16) chain_hot = 16;
+    if (chain_hot > 65535) chain_hot = 65535;
+    uint32_t cycle_hot = 6;
+    (void)util_get_u32_option(&cycle_hot, opts, "wasm:cycle-hot=");
+    if (cycle_hot < 2) cycle_hot = 2;
+    if (cycle_hot > 65535) cycle_hot = 65535;
+    p_interp->p_wasm_jit = wasm_jit_create(
+        util_has_option(opts, "wasm:regions") ? region_hot : 0,
+        !util_has_option(opts, "wasm:region-static"), gain,
+        util_has_option(opts, "wasm:liveness") &&
+        !util_has_option(opts, "wasm:no-liveness"),
+        util_has_option(opts, "wasm:chain") ? chain_hot : 0,
+        util_has_option(opts, "wasm:chain-loop") ? cycle_hot : 0,
+        util_has_option(opts, "wasm:bridge"), p_interp->is_65c12,
+        util_has_option(opts, "wasm:prefix"),
+        (!p_interp->is_65c12 && util_has_option(opts, "wasm:rom-epoch")) ?
+          &p_memory_access->wasm_rom_epoch : NULL);
+    p_funcs->get_custom_counters = interp_wasmjit_counters;
+  }
+#endif
   p_interp->p_mem_read = p_memory_access->p_mem_read;
   p_interp->p_mem_write = p_memory_access->p_mem_write;
 
@@ -167,7 +288,7 @@ interp_call_debugger(struct interp_struct *p_interp, uint8_t *p_a, uint8_t *p_x,
 
   struct state_6502 *p_state_6502 = p_interp->driver.abi.p_state_6502;
   struct cpu_driver *p_cpu_driver = (struct cpu_driver *)p_interp;
-  void *(*p_debug_callback)(struct cpu_driver *, int) =
+  int (*p_debug_callback)(struct cpu_driver *, int) =
       p_cpu_driver->abi.p_debug_callback;
 
   flags = interp_get_flags(*p_zf, *p_nf, *p_cf, *p_of, *p_df, *p_intf);
@@ -1059,8 +1180,16 @@ static inline void interp_check_log_bcd(struct interp_struct *p_interp) {
   zf = !(v & a);                                                               \
   v |= a;
 
+#ifdef __EMSCRIPTEN__
+/* Compile two specializations, so the reference interpreter does not pay a
+ * per-instruction mode check or lose register allocation quality. */
+static inline __attribute__((always_inline)) int64_t
+interp_enter_impl(struct interp_struct* p_interp, int64_t countdown,
+                  int use_wasmjit) {
+#else
 int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
                                     int64_t countdown) {
+#endif
   uint16_t pc;
   uint8_t a;
   uint8_t x;
@@ -1137,9 +1266,71 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
   /* Jump in at the checks / fetch. Checking for countdown==0 on entry is
    * required because e.g. JIT mode will bounce in this way sometimes.
    */
+#if defined(__EMSCRIPTEN__) && defined(WASM_DISPATCH_PROFILE)
+  int prev_bridge_candidate = 0;
+#endif
   goto do_special_checks;
 
   while (1) {
+#ifdef __EMSCRIPTEN__
+    /* The interpreter owns all interrupts, timer edges, callbacks and
+     * unsupported instructions. Generated blocks never cross a deadline. */
+#ifdef WASM_DISPATCH_PROFILE
+    if (use_wasmjit) {
+      struct wasm_jit* jit = p_interp->p_wasm_jit;
+      struct wasm_dispatch_profile* d = &jit->dispatch;
+      int candidate = 0;
+      ++d->loop_entries;
+      if (special_checks || *p_debug_interrupt) ++d->loop_special;
+      else if (do_irq) ++d->loop_irq;
+      else if (countdown <= 8) ++d->loop_timer;
+      else if (read_callback_from != 0xFC00 || write_callback_from != 0x8000) ++d->loop_map;
+      else if (pc < 0x200 || pc >= 0xFC00) ++d->loop_outside;
+      else if (jit->hot[pc] == k_wasm_jit_rejected) {
+        ++d->loop_rejected;
+        ++d->rejected_pc[pc];
+        /* Measure actual interpreter successors, without changing execution
+         * or warming the hot table. Count only the ROM bridge opcode set. */
+        if (pc >= 0x8000 && pc < 0xfbfe) {
+          switch (opcode) {
+            case 0x20: case 0x60: case 0x4c: case 0x6c:
+            case 0x18: case 0x38: case 0xb8: case 0xd8:
+            case 0xf8: case 0x08: candidate = 1; break;
+            default: candidate = (opcode & 0x1f) == 0x10; break;
+          }
+          d->entry_candidates += candidate;
+        }
+        for (unsigned i = 0; i < 3; ++i)
+          d->rejected_bytes[pc][i] = p_mem_read[(uint16_t)(pc+i)];
+      }
+      else if (jit->hot[pc] < (pc >= 0x8000 ? k_wasm_jit_rom_hot : k_wasm_jit_hot)) ++d->loop_cold;
+      else {
+        ++d->loop_eligible;
+        d->entry_next_hot += prev_bridge_candidate;
+      }
+      prev_bridge_candidate = candidate;
+    }
+#endif
+    if (use_wasmjit && !special_checks && !do_irq &&
+        !*p_debug_interrupt && countdown > 8 &&
+        read_callback_from == 0xFC00 && write_callback_from == 0x8000 &&
+        wasm_jit_is_hot(p_interp->p_wasm_jit, pc)) {
+      flags = interp_get_flags(zf, nf, cf, of, df, intf);
+      int used = wasm_jit_try(p_interp->p_wasm_jit, p_mem_read, p_mem_write,
+                              read_callback_from, write_callback_from, countdown,
+                              &pc, &a, &x, &y, &s, &flags);
+      if (used) {
+        interp_set_flags(flags, &zf, &nf, &cf, &of, &df, &intf);
+        countdown -= used;
+        opcode = p_mem_read[pc];
+        /* The chained dispatch stopped before this instruction. Execute it
+         * in the interpreter instead of retrying the same failed guard. */
+      }
+    }
+#endif
+#ifdef WASM_DISPATCH_PROFILE
+    if (use_wasmjit) ++p_interp->p_wasm_jit->dispatch.interp_opcodes[opcode];
+#endif
     switch (opcode) {
     case 0x00: /* BRK */
       /* EMU NOTE: if both an NMI and normal IRQ are asserted at the same time,
@@ -1150,6 +1341,7 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
        * be visible as stack and timing artifacts. b2 looks likely to be
        * correct as it is a much more low level 6502 emulation.
        */
+      assert(!(special_checks & k_interp_special_KIL));
       temp_u8 = 0;
       addr = k_6502_vector_irq;
       if (!do_irq) {
@@ -1185,8 +1377,8 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
       pc = (p_mem_read[addr] | (p_mem_read[(uint16_t)(addr + 1)] << 8));
       intf = 1;
       do_irq = 0;
-      cycles_this_instruction = 4;
-      break;
+      INTERP_TIMING_ADVANCE(4);
+      goto check_irq;
     case 0x01: /* ORA idx */
       INTERP_MODE_IDX_READ(INTERP_INSTR_ORA());
       break;
@@ -2098,7 +2290,8 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
     case 0x89: /* NOP imm */ /* Undocumented. */ /* BIT imm */
       if (is_65c12) {
         v = p_mem_read[pc + 1];
-        INTERP_INSTR_BIT();
+        /* BIT imm is special, it only affects the Z flag. */
+        zf = !(a & v);
         pc += 2;
         cycles_this_instruction = 2;
       } else {
@@ -2841,7 +3034,7 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
      * before the penultimate cycle because an interrupt that is asserted
      * at the start of the last cycle is not soon enough to be detected.
      */
-    if (poll_irq) {
+    if (OS_UNLIKELY(poll_irq)) {
       special_checks &= ~k_interp_special_poll_irq;
 
       countdown += cycles_this_instruction;
@@ -2899,9 +3092,7 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
        * (including at the instruction boundary). If an IRQ is asserted,
        * make sure to check the next poll point to see if it needs to fire.
        */
-      if (p_state_6502->abi_state.irq_fire &&
-          (state_6502_check_irq_firing(p_state_6502, k_state_6502_irq_nmi) ||
-           !intf)) {
+      if (interp_is_irq(p_state_6502, intf)) {
         special_checks |= k_interp_special_poll_irq;
       }
     }
@@ -2910,7 +3101,7 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
      * exit or reset.
      */
     cpu_driver_flags = p_interp->driver.flags;
-    if (cpu_driver_flags != 0) {
+    if (OS_UNLIKELY(cpu_driver_flags != 0)) {
       if (cpu_driver_flags & k_cpu_flag_exited) {
         break;
       }
@@ -2922,7 +3113,9 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
                             cpu_driver_flags);
           state_6502_get_registers(p_state_6502, &a, &x, &y, &s, &flags, &pc);
           interp_set_flags(flags, &zf, &nf, &cf, &of, &df, &intf);
+
           do_irq = 0;
+          special_checks &= ~(k_interp_special_KIL | k_interp_special_poll_irq);
 
           countdown = timing_get_countdown(p_timing);
         }
@@ -2960,6 +3153,22 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
 
     special_checks &= ~k_interp_special_entry;
 
+    /* The debug callout fires before the next instruction executes. */
+    if (p_interp->debug_subsystem_active || *p_debug_interrupt) {
+      INTERP_TIMING_ADVANCE(0);
+      interp_call_debugger(p_interp, &a, &x, &y, &s, &pc, &zf, &nf, &cf, &of,
+                           &df, &intf, do_irq);
+      /* A debug command might have changed state that affected countdown. */
+      countdown = timing_get_countdown(p_timing);
+      /* The debugger may have raised interrupt flags. */
+      if (!do_irq && interp_is_irq(p_state_6502, intf)) {
+        special_checks |= k_interp_special_poll_irq;
+      }
+    }
+
+    /* Do the opcode fetch after the debug call, in case the debugger changes
+     * what will execute next.
+     */
     if (do_irq) {
       opcode = 0x00;
     } else {
@@ -2968,15 +3177,6 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
        */
       opcode = p_mem_read[pc];
     }
-
-    /* The debug callout fires before the next instruction executes. */
-    if (p_interp->debug_subsystem_active || *p_debug_interrupt) {
-      INTERP_TIMING_ADVANCE(0);
-      interp_call_debugger(p_interp, &a, &x, &y, &s, &pc, &zf, &nf, &cf, &of,
-                           &df, &intf, do_irq);
-      /* A debug command might have changed state that affected countdown. */
-      countdown = timing_get_countdown(p_timing);
-    }
   }
 
   flags = interp_get_flags(zf, nf, cf, of, df, intf);
@@ -2984,6 +3184,26 @@ int64_t interp_enter_with_countdown(struct interp_struct *p_interp,
 
   return countdown;
 }
+
+#ifdef __EMSCRIPTEN__
+static __attribute__((noinline)) int64_t
+interp_enter_wasmjit(struct interp_struct* p_interp, int64_t countdown) {
+  return interp_enter_impl(p_interp, countdown, 1);
+}
+
+static __attribute__((noinline)) int64_t
+interp_enter_plain(struct interp_struct* p_interp, int64_t countdown) {
+  return interp_enter_impl(p_interp, countdown, 0);
+}
+
+int64_t interp_enter_with_countdown(struct interp_struct* p_interp,
+                                    int64_t countdown) {
+  if (p_interp->p_wasm_jit) {
+    return interp_enter_wasmjit(p_interp, countdown);
+  }
+  return interp_enter_plain(p_interp, countdown);
+}
+#endif
 
 int interp_has_memory_written_callback(struct interp_struct *p_interp) {
   return (p_interp->p_memory_written_callback != NULL);

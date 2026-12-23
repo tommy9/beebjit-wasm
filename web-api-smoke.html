@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BeebJIT WASM API smoke test</title>
+<h1>BeebJIT WASM API smoke test</h1>
+<p>Tests the modular CPU, lifecycle and BASIC execution without a server-side application.</p>
+<pre id="output" aria-live="polite">Testing…</pre>
+<script type="module">
+import {createEmulator} from "./emulator.mjs?build=__BEEBJIT_API_BUILD__";
+const output = document.querySelector("#output");
+try {
+    const lines = [];
+    for (const profile of ["B", "B-no-GXR", "Master"]) {
+        for (const backend of ["interp", "wasmjit"]) {
+            const machine = await createEmulator({profile, backend, optimizations: backend === "wasmjit" ? ["regions","bridge","prefix","rom-epoch"] : []});
+            try {
+                const expectedPage = {"B":0x1c00,"B-no-GXR":0x1900,"Master":0xe00}[profile];
+                const times = [];
+                let basic;
+                for (const value of [42,43]) {
+                    const source = "?&3000="+value;
+                    const bytes = Uint8Array.of(13,0,10,source.length+4,
+                        ...Array.from(source, c => c.charCodeAt(0)),13,255);
+                    const begin = performance.now();
+                    basic = await machine.runBasic({bytes,dialect:machine.basicDialect},{start:false});
+                    if (basic.page !== expectedPage || basic.top !== expectedPage+bytes.length) throw Error("Incorrect BASIC workspace");
+                    let executed = 0;
+                    while (machine.peek(0x3000) !== value && executed < 300000) {
+                        executed += (await machine.runCycles(10000)).cyclesExecuted;
+                    }
+                    if (machine.peek(0x3000) !== value) throw Error("BASIC did not execute");
+                    times.push((performance.now()-begin).toFixed(1));
+                }
+                lines.push(`${profile} / ${backend}: PAGE=&${basic.page.toString(16)}, boot ${basic.bootCycles} cycles, BASIC result 42/43, cold/warm ${times.join("/")} ms`);
+                await machine.reset();
+                if (machine.cycles !== 0) throw Error("Reset failed");
+                await machine.writeMemory(0x2000, Uint8Array.of(42));
+                if (machine.peek(0x2000) !== 42) throw Error("Memory failed");
+            } finally { await machine.dispose(); }
+            output.textContent = lines.join("\n");
+        }
+    }
+    output.textContent += "\nCross-origin isolated: " + crossOriginIsolated + "\nPASS";
+    document.documentElement.dataset.result = "pass";
+} catch (error) {
+    output.textContent = "FAIL: " + (error.stack || error);
+    document.documentElement.dataset.result = "fail";
+}
+</script>

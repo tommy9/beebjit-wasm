@@ -134,6 +134,9 @@ struct bbc_struct {
   struct os_thread_struct *p_thread_cpu;
   int thread_allocated;
   int running;
+#ifdef BEEBJIT_WEB_API
+  int slice_timer_initialized;
+#endif
   intptr_t handle_channel_read_bbc;
   intptr_t handle_channel_write_bbc;
   intptr_t handle_channel_read_client;
@@ -191,6 +194,9 @@ struct bbc_struct {
   uint8_t acccon;
   int is_acccon_usr_mos_different;
   int is_romsel_invalidated;
+#ifdef __EMSCRIPTEN__
+  uint32_t wasm_rom_serial;
+#endif
   uint16_t read_callback_from;
   uint16_t write_callback_from;
   uint32_t IC32;
@@ -432,6 +438,12 @@ uint8_t bbc_read_callback(void *p, uint16_t addr, uint16_t pc,
   if (p_bbc->is_master && (addr < k_addr_fred)) {
     return bbc_do_master_ram_read(p_bbc, addr, pc);
   }
+#ifdef __EMSCRIPTEN__
+  /* Read-modify-write accesses can use the callback below the I/O range. */
+  if (!p_bbc->is_master && (addr < k_addr_fred)) {
+    return p_bbc->p_mem_raw[addr];
+  }
+#endif
 
   ret = 0xFE;
   p_bbc->num_hw_reg_hits++;
@@ -653,6 +665,19 @@ static uint8_t bbc_get_effective_bank(struct bbc_struct *p_bbc,
   return romsel;
 }
 
+#ifdef __EMSCRIPTEN__
+/* Bump on all visible ROM changes, including forced debugger/API writes.
+ * Master mappings and writable sideways RAM retain byte validation.
+ * Saturation disables the optimization rather than recycling a token. */
+static void bbc_update_wasm_rom_epoch(struct bbc_struct* p_bbc) {
+  p_bbc->memory_access.wasm_rom_epoch = 0;
+  if (p_bbc->is_master || p_bbc->wasm_rom_serial == UINT32_MAX) return;
+  ++p_bbc->wasm_rom_serial;
+  if (!p_bbc->is_sideways_ram_bank[bbc_get_effective_bank(p_bbc, p_bbc->romsel)])
+    p_bbc->memory_access.wasm_rom_epoch = p_bbc->wasm_rom_serial;
+}
+#endif
+
 static void bbc_page_rom(struct bbc_struct *p_bbc, uint8_t effective_curr_bank,
                          uint8_t effective_new_bank, uint8_t *p_sideways_old,
                          uint8_t *p_sideways_new) {
@@ -684,6 +709,11 @@ static void bbc_page_rom(struct bbc_struct *p_bbc, uint8_t effective_curr_bank,
 
   p_cpu_driver->p_funcs->memory_range_invalidate(
       p_cpu_driver, k_bbc_sideways_offset, k_bbc_rom_size);
+
+#ifdef __EMSCRIPTEN__
+  /* ROM/RAM writes are dispatched in software, not by remapping memory. */
+  return;
+#endif
 
   if (curr_is_ram == new_is_ram) {
     return;
@@ -774,6 +804,9 @@ void bbc_sideways_select(struct bbc_struct *p_bbc, uint8_t val) {
   p_sideways_old += (effective_curr_bank * k_bbc_rom_size);
 
   if (p_bbc->is_master) {
+    /* Paging ANDY in or out complicates video RAM access. */
+    video_mem_mode_updated(p_bbc->p_video, val, p_bbc->acccon);
+
     is_curr_andy = (curr_romsel & k_romsel_andy);
     is_new_andy = (val & k_romsel_andy);
     if (is_curr_andy) {
@@ -792,6 +825,9 @@ void bbc_sideways_select(struct bbc_struct *p_bbc, uint8_t val) {
   }
 
   p_bbc->is_romsel_invalidated = 0;
+#ifdef __EMSCRIPTEN__
+  if (is_sideways_slot_changing) bbc_update_wasm_rom_epoch(p_bbc);
+#endif
 
   if (p_bbc->is_master) {
     if (is_new_andy) {
@@ -814,10 +850,8 @@ static void bbc_write_romsel(struct bbc_struct *p_bbc, uint8_t addr,
 static int bbc_set_acccon(struct bbc_struct *p_bbc, uint8_t new_acccon) {
   int mos_access_shadow;
   uint8_t curr_acccon = p_bbc->acccon;
-  int is_curr_display_lynne = !!(curr_acccon & k_acccon_display_lynne);
   int is_curr_lynne = !!(curr_acccon & k_acccon_lynne);
   int is_curr_hazel = !!(curr_acccon & k_acccon_hazel);
-  int is_new_display_lynne = !!(new_acccon & k_acccon_display_lynne);
   int is_new_access_lynne_from_os =
       !!(new_acccon & k_acccon_access_lynne_from_os);
   int is_new_lynne = !!(new_acccon & k_acccon_lynne);
@@ -829,17 +863,7 @@ static int bbc_set_acccon(struct bbc_struct *p_bbc, uint8_t new_acccon) {
   /* This needs to happen before we page the RAM around, so that the video
    * rendering can catch up with the current setup.
    */
-  if ((is_new_display_lynne != is_curr_display_lynne) ||
-      (is_new_lynne != is_curr_lynne)) {
-    /* We currently do copying, not paging, of shadow RAM, thanks to Windows
-     * paging limitations.
-     * This means we need to display "shadow" RAM in non-shadow mode, if the
-     * shadow RAM is paged in. This is because in that case, the normal RAM
-     * for normal mode will have been copied / swapped with the shadow RAM.
-     */
-    int is_shadow_display = (is_new_display_lynne ^ is_new_lynne);
-    video_shadow_mode_updated(p_bbc->p_video, is_shadow_display);
-  }
+  video_mem_mode_updated(p_bbc->p_video, p_bbc->romsel, new_acccon);
 
   if (is_curr_lynne ^ is_new_lynne) {
     size_t val;
@@ -938,6 +962,17 @@ int bbc_write_callback(void *p, uint16_t addr, uint8_t val, uint16_t pc,
     bbc_do_master_ram_write(p_bbc, addr, val, pc);
     return 0;
   }
+#ifdef __EMSCRIPTEN__
+  if (!p_bbc->is_master && (addr < k_addr_fred)) {
+    uint8_t bank = bbc_get_effective_bank(p_bbc, p_bbc->romsel);
+    if ((addr < k_bbc_sideways_offset) ||
+        ((addr < k_bbc_os_rom_offset) && p_bbc->is_sideways_ram_bank[bank])) {
+      p_bbc->p_mem_raw[addr] = val;
+    }
+    /* Ignore writes to OS and sideways ROM, as physical hardware does. */
+    return 0;
+  }
+#endif
 
   p_bbc->num_hw_reg_hits++;
 
@@ -1090,9 +1125,14 @@ int bbc_write_callback(void *p, uint16_t addr, uint8_t val, uint16_t pc,
     if (p_bbc->test_map_flag) {
       switch (addr) {
       case k_addr_tube:
-        /* &FEE0: caush crash. */
+        /* &FEE0: fail the test. A low absolute address is not an
+         * invalid pointer in WebAssembly linear memory. */
+#ifdef __EMSCRIPTEN__
+        util_bail("6502 test ROM wrote to the crash register (&FEE0)");
+#else
         log_do_log(k_log_misc, k_log_error, "CRASHING on crash register");
         *((volatile uint8_t *)0xdead) = '\x41';
+#endif
         break;
       case (k_addr_tube + 1):
         /* &FEE1: reset cycles count. */
@@ -1101,7 +1141,11 @@ int bbc_write_callback(void *p, uint16_t addr, uint8_t val, uint16_t pc,
       case (k_addr_tube + 2):
         /* &FEE2: exit. */
         if (val != 0xA5) {
+#ifdef __EMSCRIPTEN__
+          util_bail("6502 test ROM wrote an invalid exit value (&FEE2)");
+#else
           *((volatile uint8_t *)0xdead) = '\x41';
+#endif
         }
         p_bbc->p_cpu_driver->p_funcs->apply_flags(p_bbc->p_cpu_driver,
                                                   k_cpu_flag_exited, 0);
@@ -1252,15 +1296,15 @@ static uint32_t bbc_get_read_jit_encoding(void *p, struct asm_uop *p_uops,
     break;
   case 0xFE4D:
     param_offset = 0x8;
-    field_offset = 0x69;
+    field_offset = 0x9;
     break;
   case 0xFE4E:
     param_offset = 0x8;
-    field_offset = 0x6A;
+    field_offset = 0xA;
     break;
   case 0xFE4F:
     param_offset = 0x8;
-    field_offset = 0x85;
+    field_offset = 0x25;
     break;
   case 0xFE64:
     is_call = 1;
@@ -1289,15 +1333,15 @@ static uint32_t bbc_get_read_jit_encoding(void *p, struct asm_uop *p_uops,
     break;
   case 0xFE6B:
     param_offset = 0x10;
-    field_offset = 0x67;
+    field_offset = 0x7;
     break;
   case 0xFE6D:
     param_offset = 0x10;
-    field_offset = 0x69;
+    field_offset = 0x9;
     break;
   case 0xFE6E:
     param_offset = 0x10;
-    field_offset = 0x6A;
+    field_offset = 0xA;
     break;
   case 0xFE80:
     if (p_bbc->is_wd_fdc) {
@@ -1389,7 +1433,7 @@ bbc_get_write_jit_encoding(void *p, struct asm_uop *p_uops, int *p_ends_block,
   case 0xFE00:
     is_call = 0;
     param_offset = 0xC8;
-    field_offset = 0x126;
+    field_offset = 0x11A;
     break;
   case 0xFE01:
     param_offset = 0xC8;
@@ -1637,6 +1681,14 @@ static void bbc_framebuffer_ready_callback(void *p, int do_full_render,
   /* On the web, we are single threaded and cannot block waiting for ourselves.
    */
   do_wait_for_paint = 0;
+#ifdef BEEBJIT_WEB_API
+  /* Embedding uses its own synchronous frame snapshot, never a channel. */
+  if (p_bbc->handle_channel_write_bbc == -1) {
+    extern void web_frame_ready(struct bbc_struct*, int);
+    web_frame_ready(p_bbc, framing_changed);
+    return;
+  }
+#endif
 #endif
 
   message.data[0] = k_message_vsync;
@@ -1678,8 +1730,9 @@ static void bbc_virtual_keyboard_updated_callback(void *p) {
   (void)via_update_port_a(p_bbc->p_system_via);
 
   /* Check for BREAK key. */
-  if (keyboard_consume_key_press(p_bbc->p_keyboard, k_keyboard_key_f12) ||
-      keyboard_consume_key_press(p_bbc->p_keyboard, k_keyboard_key_delete)) {
+  if (keyboard_bbc_consume_key_press(p_bbc->p_keyboard, k_keyboard_key_f12) ||
+      keyboard_bbc_consume_key_press(p_bbc->p_keyboard,
+                                     k_keyboard_key_delete)) {
     /* We're in the middle of some timer callback. Let the CPU driver initiate
      * the actual reset at a safe time.
      */
@@ -1749,6 +1802,11 @@ static void bbc_reset_callback_baselines(struct bbc_struct *p_bbc) {
   p_bbc->read_callback_from = k_bbc_registers_start;
 
   /* TODO: can we can do better (less callbacking)? */
+#ifdef __EMSCRIPTEN__
+  /* WASM linear memory cannot alias write mappings or protect ROM pages. */
+  p_bbc->write_callback_from = k_bbc_sideways_offset;
+  return;
+#endif
   if (p_bbc->is_master) {
     p_bbc->write_callback_from = k_bbc_sideways_offset;
   } else {
@@ -1900,7 +1958,7 @@ struct bbc_struct *bbc_create(int mode, int is_master, int has_sideways_ram,
     p_bbc->do_video_memory_sync = 0;
   }
   p_bbc->do_paint_every_tick =
-      util_has_option(p_opt_flags, "video:paint_every_tick");
+      util_has_option(p_opt_flags, "video:paint-every-tick");
 
   p_bbc->p_sleeper = os_time_create_sleeper();
   p_bbc->last_time_us = 0;
@@ -2166,7 +2224,18 @@ void bbc_destroy(struct bbc_struct *p_bbc) {
     (void)os_thread_destroy(p_bbc->p_thread_cpu);
   }
 
+#ifdef BEEBJIT_WEB_API
+  /* CPU drivers own their implementation but not the separately allocated
+   * function/extra descriptors. A sliced session has no native thread. */
+  struct cpu_driver_funcs *p_funcs = p_cpu_driver->p_funcs;
+  struct cpu_driver_extra *p_extra = p_cpu_driver->p_extra;
+  p_funcs->apply_flags(p_cpu_driver, k_cpu_flag_exited, 0);
+#endif
   p_cpu_driver->p_funcs->destroy(p_cpu_driver);
+#ifdef BEEBJIT_WEB_API
+  util_free(p_funcs);
+  util_free(p_extra);
+#endif
 
   debug_destroy(p_bbc->p_debug);
   serial_ula_destroy(p_bbc->p_serial_ula);
@@ -2327,12 +2396,21 @@ void bbc_power_on_reset(struct bbc_struct *p_bbc) {
   }
 
   timing_reset_total_timer_ticks(p_timing);
+  video_power_on_reset(p_bbc->p_video);
   bbc_power_on_memory_reset(p_bbc);
+  /* Includes IC32. */
   bbc_power_on_other_reset(p_bbc);
   assert(p_bbc->romsel == 0);
   assert(p_bbc->acccon == 0);
   assert(!p_bbc->is_acccon_usr_mos_different);
   assert(p_bbc->is_romsel_invalidated == 0);
+  if (p_bbc->p_cmos != NULL) {
+    cmos_power_on_reset(p_bbc->p_cmos);
+  }
+  keyboard_power_on_reset(p_keyboard);
+  /* Do these after the CMOS and keyboard because they reset the bus value,
+   * which may depend on who is driving it.
+   */
   via_power_on_reset(p_bbc->p_system_via);
   via_power_on_reset(p_bbc->p_user_via);
   /* For our virtual printer to indicate ready. */
@@ -2351,8 +2429,6 @@ void bbc_power_on_reset(struct bbc_struct *p_bbc) {
   }
   disc_drive_power_on_reset(p_bbc->p_drive_0);
   disc_drive_power_on_reset(p_bbc->p_drive_1);
-  keyboard_power_on_reset(p_keyboard);
-  video_power_on_reset(p_bbc->p_video);
   adc_power_on_reset(p_bbc->p_adc);
 
   /* Not reset: teletext, render. They don't affect execution (only display) and
@@ -2441,6 +2517,7 @@ struct adc_struct *bbc_get_adc(struct bbc_struct *p_bbc) {
 uint8_t bbc_get_IC32(struct bbc_struct *p_bbc) { return p_bbc->IC32; }
 
 void bbc_set_IC32(struct bbc_struct *p_bbc, uint8_t val) {
+  uint8_t oldval = p_bbc->IC32;
   p_bbc->IC32 = val;
 
   /* IC32 is the addressable latch. It selects what peripheral(s) are active on
@@ -2448,15 +2525,24 @@ void bbc_set_IC32(struct bbc_struct *p_bbc, uint8_t val) {
    * Changing this selection requires various notifications.
    */
 
-  /* Selecting or deselecting the keyboard may need to change interrupt and / or
-   * bus value status.
-   */
-  via_update_port_a(p_bbc->p_system_via);
-
   /* The video ULA needs to know about changes to the video wrap-around
    * address.
    */
   video_IC32_updated(p_bbc->p_video, val);
+
+  /* The SN76489 needs to see if its write enable line changed. */
+  if ((val & 1) != (oldval & 1)) {
+    sound_sn_IC32_updated(p_bbc->p_sound, val);
+  }
+
+  /* Selecting or deselecting the keyboard may need to change interrupt and / or
+   * bus value status.
+   * Also, the CMOS related bits on Master (these are used for the optional
+   * speech chip in the model B).
+   */
+  if ((val & (8 | 4 | 2)) != (oldval & (8 | 4 | 2))) {
+    via_update_port_a(p_bbc->p_system_via);
+  }
 }
 
 uint8_t *bbc_get_mem_read(struct bbc_struct *p_bbc) {
@@ -2467,9 +2553,16 @@ uint8_t *bbc_get_mem_write(struct bbc_struct *p_bbc) {
   return p_bbc->p_mem_write;
 }
 
-void bbc_set_memory_block(struct bbc_struct *p_bbc, uint16_t addr, uint16_t len,
+void bbc_set_memory_block(struct bbc_struct *p_bbc, uint16_t addr, uint32_t len,
                           uint8_t *p_src_mem) {
   size_t count = 0;
+  /* Integer overflow check. */
+  if ((addr + len) < addr) {
+    len = k_6502_addr_space_size;
+  }
+  if ((addr + len) > k_6502_addr_space_size) {
+    len = (k_6502_addr_space_size - addr);
+  }
   while (count < len) {
     bbc_memory_write(p_bbc, addr, p_src_mem[count]);
     count++;
@@ -2486,6 +2579,9 @@ void bbc_memory_write(struct bbc_struct *p_bbc, uint16_t addr_6502,
    * mapping.
    */
   p_mem_raw[addr_6502] = val;
+#ifdef __EMSCRIPTEN__
+  if (addr_6502 >= k_bbc_sideways_offset) bbc_update_wasm_rom_epoch(p_bbc);
+#endif
 
   p_cpu_driver->p_funcs->memory_range_invalidate(p_cpu_driver, addr_6502, 1);
 }
@@ -2644,6 +2740,110 @@ int bbc_replay_seek(struct bbc_struct *p_bbc, uint64_t seek_target) {
 
 static void bbc_start_timer_tick(struct bbc_struct *p_bbc);
 
+#ifdef BEEBJIT_WEB_API
+/* No CPU thread is allocated by a synchronous embedding session. The
+ * housekeeping timer is registered once and its phase is reset at power-on.
+ * A finite stop timer must never be left armed after an unexpected exit. */
+static void bbc_web_cancel_stop(struct bbc_struct *p_bbc) {
+  if (p_bbc->timer_id_stop_cycles != 0xFFFFFFFF &&
+      timing_timer_is_running(p_bbc->p_timing, p_bbc->timer_id_stop_cycles)) {
+    (void)timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_stop_cycles);
+  }
+}
+
+uint32_t bbc_web_run_slice(struct bbc_struct *p_bbc, uint32_t cycles) {
+  struct cpu_driver *cpu = p_bbc->p_cpu_driver;
+  if (!p_bbc->slice_timer_initialized) {
+    bbc_start_timer_tick(p_bbc);
+    p_bbc->slice_timer_initialized = 1;
+  }
+  bbc_set_stop_cycles(p_bbc, cycles);
+  p_bbc->running = 1;
+  cpu->p_funcs->enter(cpu);
+  p_bbc->running = 0;
+  uint32_t result = cpu->p_funcs->get_exit_value(cpu);
+  bbc_web_cancel_stop(p_bbc);
+  /* A true exit is latched until reset, not mistaken for a slice boundary. */
+  if (result == 0xFFFFFFFE) {
+    cpu->p_funcs->apply_flags(cpu, 0, k_cpu_flag_exited);
+  }
+  return result;
+}
+
+void bbc_web_reset(struct bbc_struct *p_bbc, int hard) {
+  struct cpu_driver *cpu = p_bbc->p_cpu_driver;
+  bbc_web_cancel_stop(p_bbc);
+  cpu->p_funcs->apply_flags(cpu, 0, k_cpu_flag_exited |
+      k_cpu_flag_soft_reset | k_cpu_flag_hard_reset | k_cpu_flag_replay);
+  cpu->p_funcs->set_exit_value(cpu, 0);
+  if (hard) {
+    if (p_bbc->slice_timer_initialized) {
+      (void)timing_stop_timer(p_bbc->p_timing, p_bbc->timer_id_cycles);
+    }
+    bbc_power_on_reset(p_bbc);
+    if (p_bbc->slice_timer_initialized) {
+      (void)timing_start_timer_with_value(p_bbc->p_timing,
+                                          p_bbc->timer_id_cycles, 1);
+    }
+  } else {
+    bbc_break_reset(p_bbc);
+  }
+  p_bbc->last_time_us = os_time_get_us();
+}
+
+int bbc_web_mount_ssd(struct bbc_struct* p_bbc, int drive,
+                      const char* path, int protected) {
+  struct disc_drive_struct* d = drive ? p_bbc->p_drive_1 : p_bbc->p_drive_0;
+  if (disc_drive_is_spinning(d)) return -1;
+  struct disc_struct* image = NULL;
+  if (path) {
+    image = disc_create(path, !protected, !protected, 0, 0, 0, &p_bbc->options);
+    if (!image) return -2;
+    disc_load(image);
+  }
+  disc_drive_web_replace(d, image);
+  return 0;
+}
+
+/* Observe physical storage without paging anything, updating timers, or
+ * reading devices. The selected sideways RAM bank has its current contents
+ * in raw memory; the first 4K under a mapped ANDY is saved separately. */
+int bbc_web_read_view(struct bbc_struct* b, uint32_t view,
+                      uint32_t addr, uint32_t len, uint8_t* out) {
+  if ((view > 3 && (view < 16 || view > 31)) ||
+      (view >= 1 && view <= 3 && !b->is_master)) return -1;
+  uint8_t* raw = b->p_mem_raw;
+  uint8_t selected = bbc_get_effective_bank(b, b->romsel);
+  uint8_t bank = view >= 16 ? bbc_get_effective_bank(b, view - 16) : 0;
+  for (uint32_t i = 0; i < len; ++i) {
+    uint32_t a = addr + i;
+    if ((view == 1 || view == 2) && a >= 0x3000 && a < 0x8000) {
+      int shadow_paged = !!(b->acccon & k_acccon_lynne);
+      out[i] = ((view == 2) == shadow_paged) ? raw[a] : b->p_mem_lynne[a - 0x3000];
+    } else if (view == 3 && a >= 0x8000 && a < 0x9000) {
+      out[i] = (b->romsel & k_romsel_andy) ? raw[a] : b->p_mem_andy[a - 0x8000];
+    } else if (view >= 16 && a >= 0x8000 && a < 0xC000) {
+      if (bank == selected && !(b->is_master && (b->romsel & k_romsel_andy) && a < 0x9000))
+        out[i] = raw[a];
+      else
+        out[i] = b->p_mem_sideways[bank * k_bbc_rom_size + a - 0x8000];
+    } else {
+      out[i] = raw[a];
+    }
+  }
+  return 0;
+}
+
+/* Foreground program view uses the raw mapping, which already reflects
+ * ROMSEL/ACCCON. Device reads are deliberately not simulated. Restrict
+ * host writes to main RAM, not the Master LYNNE mapping. */
+int bbc_web_can_write_main(struct bbc_struct *p_bbc, uint32_t end) {
+  return end <= 0x8000 &&
+      (!p_bbc->is_master || end <= 0x3000 ||
+       !(p_bbc->acccon & k_acccon_lynne));
+}
+#endif
+
 void bbc_run_slice(struct bbc_struct *p_bbc, uint64_t cycles) {
   struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
@@ -2671,32 +2871,30 @@ static inline void bbc_check_alt_keys(struct bbc_struct *p_bbc) {
   struct keyboard_struct *p_keyboard = p_bbc->p_keyboard;
   struct cpu_driver *p_cpu_driver = p_bbc->p_cpu_driver;
 
-  if (keyboard_consume_key_press(p_keyboard, k_keyboard_key_home)) {
+  if (keyboard_system_consume_alt_key_press(p_keyboard, 'D')) {
     /* Trigger debugger. */
     volatile int *p_debug_interrupt = debug_get_interrupt(p_bbc->p_debug);
     *p_debug_interrupt = 1;
   }
 
-  if (keyboard_consume_alt_key_press(p_keyboard, 'F')) {
+  if (keyboard_system_consume_alt_key_press(p_keyboard, 'F')) {
     /* Toggle fast mode. */
     bbc_set_fast_flag(p_bbc, !p_bbc->fast_flag);
-  } else if (keyboard_consume_alt_key_press(p_keyboard, 'E')) {
+  } else if (keyboard_system_consume_alt_key_press(p_keyboard, 'E')) {
     /* Exit any in progress replay. */
-    if (keyboard_is_replaying(p_keyboard)) {
-      keyboard_end_replay(p_keyboard);
-    }
-  } else if (keyboard_consume_alt_key_press(p_keyboard, '0')) {
+    keyboard_end_replay(p_keyboard);
+  } else if (keyboard_system_consume_alt_key_press(p_keyboard, '0')) {
     disc_drive_cycle_disc(p_bbc->p_drive_0);
-  } else if (keyboard_consume_alt_key_press(p_keyboard, '1')) {
+  } else if (keyboard_system_consume_alt_key_press(p_keyboard, '1')) {
     disc_drive_cycle_disc(p_bbc->p_drive_1);
-  } else if (keyboard_consume_alt_key_press(p_keyboard, 'T')) {
+  } else if (keyboard_system_consume_alt_key_press(p_keyboard, 'T')) {
     tape_cycle_tape(p_bbc->p_tape);
-  } else if (keyboard_consume_alt_key_press(p_keyboard, 'R')) {
+  } else if (keyboard_system_consume_alt_key_press(p_keyboard, 'R')) {
     /* We're in the middle of some timer callback. Let the CPU driver initiate
      * the actual reset at a safe time.
      */
     p_cpu_driver->p_funcs->apply_flags(p_cpu_driver, k_cpu_flag_hard_reset, 0);
-  } else if (keyboard_consume_alt_key_press(p_keyboard, 'Z')) {
+  } else if (keyboard_system_consume_alt_key_press(p_keyboard, 'Z')) {
     int64_t seek_target = timing_get_total_timer_ticks(p_bbc->p_timing);
     /* "undo" -- go back 5 seconds if there is a current capture or replay. */
     /* TODO: not correct for non-2MHz tick rates. */
@@ -2726,6 +2924,9 @@ static void bbc_cycles_timer_callback(void *p) {
    * interrupts and checks for BREAK.
    */
   keyboard_read_queue(p_keyboard);
+#ifdef BEEBJIT_WEB_API
+  sound_web_tick(p_bbc->p_sound);
+#endif
 
   /* Check for special alt key combos to change emulator behavior. */
   bbc_check_alt_keys(p_bbc);
@@ -2767,20 +2968,40 @@ static void bbc_cycles_timer_callback(void *p) {
        * here in the slow path. All of the potentially blocking calls are
        * localized to the slow path.
        */
-      sound_tick(p_sound, curr_time_us);
-    } else {
+      sound_tick(p_sound, curr_time_us, 0);
+    }
+    if (!sound_is_synchronous(p_sound) || !sound_has_driver(p_sound)) {
       /* This may adjust p_bbc->last_time_us to maintain smooth timing. */
       bbc_do_sleep(p_bbc, last_time_us, curr_time_us, delta_us);
     }
   } else {
+    struct sound_struct *p_sound = p_bbc->p_sound;
     /* Fast mode.
      * Fast mode is where the system executes as fast as the host CPU can
      * manage. Host CPU usage for the system's main thread will be 100%.
      * Effective system CPU rates of many GHz are likely to be obtained.
      */
     cycles_next_run = p_bbc->cycles_per_run_fast;
+    /* Sound capture still runs in fast mode. It doesn't block, and runs are
+     * kept to normal size so the sound buffers don't overflow.
+     */
+    if (sound_is_capturing(p_sound)) {
+      sound_tick(p_sound, curr_time_us, 1);
+      if (cycles_next_run > p_bbc->cycles_per_run_normal) {
+        cycles_next_run = p_bbc->cycles_per_run_normal;
+      }
+    }
     /* TODO: limit delta_us max size in case system was paused? */
     delta_us = (curr_time_us - last_time_us);
+#ifdef __EMSCRIPTEN__
+    /* The browser slow-mode sleeper is nonblocking and may have set a
+     * future deadline. Avoid underflow when switching to fast mode. */
+    if (curr_time_us < last_time_us) {
+      delta_us = 0;
+    } else if (delta_us > 50000) {
+      delta_us = 50000;
+    }
+#endif
   }
 
   (void)timing_adjust_timer_value(p_timing, &refreshed_time,
@@ -2791,7 +3012,11 @@ static void bbc_cycles_timer_callback(void *p) {
   /* Provide the wall time delta to various modules.
    * In inaccurate modes, this wall time may be used to advance state.
    */
+#ifndef BEEBJIT_WEB_API
   via_apply_wall_time_delta(p_bbc->p_system_via, delta_us);
+#endif
+  /* The modular API advances system T1 explicitly at host slice boundaries,
+   * avoiding stale time during a pause and double-counted elapsed time. */
   via_apply_wall_time_delta(p_bbc->p_user_via, delta_us);
   video_apply_wall_time_delta(p_bbc->p_video, delta_us);
   adc_apply_wall_time_delta(p_bbc->p_adc, delta_us);
@@ -2890,13 +3115,13 @@ static void *bbc_cpu_thread(void *p) {
 }
 
 void bbc_run_async(struct bbc_struct *p_bbc) {
-  p_bbc->p_thread_cpu = os_thread_create(bbc_cpu_thread, p_bbc);
-
   assert(!p_bbc->thread_allocated);
   assert(!p_bbc->running);
 
   p_bbc->thread_allocated = 1;
   p_bbc->running = 1;
+
+  p_bbc->p_thread_cpu = os_thread_create(bbc_cpu_thread, p_bbc);
 
   sound_start_playing(p_bbc->p_sound);
 }

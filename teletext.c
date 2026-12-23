@@ -49,7 +49,7 @@ static uint8_t s_teletext_generated_sep_gfx[96 * 16 * 20];
 
 
 struct teletext_struct {
-  struct render_character_1MHz render_character_1MHz_black;
+  struct render_character_2MHz render_character_2MHz_black;
   uint32_t background_color;
   uint8_t data_pipeline[3];
   uint8_t dispen_pipeline[2];
@@ -60,6 +60,7 @@ struct teletext_struct {
   uint8_t* p_active_characters;
   int is_graphics_active;
   int is_separated_active;
+  int is_concealed;
   int double_active;
   int flash_active;
   int had_double_active_this_scanline;
@@ -71,7 +72,6 @@ struct teletext_struct {
   int crtc_ra0;
   int is_isv;
   int curr_dispen;
-  int incoming_dispen;
   uint8_t* p_render_character;
   uint32_t render_fg_color;
 };
@@ -258,9 +258,10 @@ teletext_set_active_characters(struct teletext_struct* p_teletext) {
 }
 
 static inline void
-teletext_scanline_ended(struct teletext_struct* p_teletext) {
+teletext_reset_scanline_state(struct teletext_struct* p_teletext) {
   p_teletext->is_graphics_active = 0;
   p_teletext->is_separated_active = 0;
+  p_teletext->is_concealed = 0;
   p_teletext->double_active = 0;
   p_teletext->flash_active = 0;
   p_teletext->fg_color = p_teletext->palette[7];
@@ -270,7 +271,10 @@ teletext_scanline_ended(struct teletext_struct* p_teletext) {
   p_teletext->p_held_character = &s_teletext_generated_glyphs[0];
 
   teletext_set_active_characters(p_teletext);
+}
 
+static inline void
+teletext_advance_scanline(struct teletext_struct* p_teletext) {
   p_teletext->scanline++;
   if (p_teletext->scanline == 10) {
     p_teletext->scanline = 0;
@@ -289,10 +293,12 @@ teletext_new_frame_started(struct teletext_struct* p_teletext) {
   p_teletext->scanline = 0;
   p_teletext->second_character_row_of_double = 0;
 
+  /* Flash counter is a simple 6 bits on the silicon.
+   * See SAA5050 reverse engineering thead:
+   * https://stardot.org.uk/forums/viewtopic.php?t=21608
+   */
   p_teletext->flash_count++;
-  if (p_teletext->flash_count == 48) {
-    p_teletext->flash_count = 0;
-  }
+  p_teletext->flash_count &= 63;
   p_teletext->flash_visible_this_frame = (p_teletext->flash_count >= 16);
 }
 
@@ -301,8 +307,8 @@ teletext_generate_black_character(struct teletext_struct* p_teletext) {
   uint32_t i;
   uint32_t rgba = (0xff000000 | p_teletext->background_color);
 
-  for (i = 0; i < 16; ++i) {
-    p_teletext->render_character_1MHz_black.host_pixels[i] = rgba;
+  for (i = 0; i < 8; ++i) {
+    p_teletext->render_character_2MHz_black.host_pixels[i] = rgba;
   }
 
 }
@@ -321,7 +327,7 @@ teletext_create(void) {
   p_teletext->flash_count = 0;
   p_teletext->scanline = 0;
 
-  teletext_scanline_ended(p_teletext);
+  teletext_reset_scanline_state(p_teletext);
   teletext_new_frame_started(p_teletext);
 
   for (i = 0; i < 8; ++i) {
@@ -359,72 +365,80 @@ static inline void
 teletext_handle_control_character(struct teletext_struct* p_teletext,
                                   uint8_t src_char) {
   switch (src_char) {
-  case 0:
+  case 0x00:
     /* NOTE: SAA5050 appears to be a pre-2.5 presentation level, which doesn't
      * have the ability to select black.
      * See: https://www.etsi.org/deliver/etsi_i_ets/300700_300799/300706/01_60/ets_300706e01p.pdf
      */
     break;
-  case 1:
-  case 2:
-  case 3:
-  case 4:
-  case 5:
-  case 6:
-  case 7:
+  case 0x01:
+  case 0x02:
+  case 0x03:
+  case 0x04:
+  case 0x05:
+  case 0x06:
+  case 0x07:
     p_teletext->is_graphics_active = 0;
     p_teletext->fg_color = p_teletext->palette[src_char];
+    if (p_teletext->is_concealed) {
+      p_teletext->is_concealed = 0;
+      /* Current character remains concealed. */
+      p_teletext->render_fg_color = p_teletext->bg_color;
+    }
     break;
-  case 8:
+  case 0x08:
     p_teletext->flash_active = 1;
     break;
-  case 9:
+  case 0x09:
     p_teletext->flash_active = 0;
     break;
-  case 12:
+  case 0x0C:
     p_teletext->double_active = 0;
     break;
-  case 13:
+  case 0x0D:
     p_teletext->double_active = 1;
     p_teletext->had_double_active_this_scanline = 1;
     break;
-  case 16:
+  case 0x10:
     /* Can't select black graphics -- see above. */
     break;
-  case 17:
-  case 18:
-  case 19:
-  case 20:
-  case 21:
-  case 22:
-  case 23:
+  case 0x11:
+  case 0x12:
+  case 0x13:
+  case 0x14:
+  case 0x15:
+  case 0x16:
+  case 0x17:
     p_teletext->is_graphics_active = 1;
     p_teletext->fg_color = p_teletext->palette[(src_char & 7)];
+    if (p_teletext->is_concealed) {
+      p_teletext->is_concealed = 0;
+      /* Current character remains concealed. */
+      p_teletext->render_fg_color = p_teletext->bg_color;
+    }
     break;
-  case 24:
+  case 0x18:
     /* Not commonly seen but needed e.g. by the JCB Digger MODE7 intro
      * animation.
      */
-    p_teletext->fg_color = p_teletext->bg_color;
-    /* This control code is set-at, unlike other changes to foreground color. */
-    p_teletext->render_fg_color = p_teletext->fg_color;
+    p_teletext->is_concealed = 1;
     break;
-  case 25:
+  case 0x19:
     p_teletext->is_separated_active = 0;
     break;
-  case 26:
+  case 0x1A:
     p_teletext->is_separated_active = 1;
     break;
-  case 28:
+  case 0x1C:
     p_teletext->bg_color = p_teletext->palette[0];
     break;
-  case 29:
+  case 0x1D:
     p_teletext->bg_color = p_teletext->fg_color;
     break;
-  case 30:
+  case 0x1E:
     p_teletext->is_hold_graphics = 1;
     break;
-  case 31:
+  case 0x1F:
     p_teletext->is_hold_graphics = 0;
     break;
   }
@@ -482,7 +496,7 @@ teletext_do_data_byte(struct teletext_struct* p_teletext, uint8_t data) {
 }
 
 void
-teletext_data(struct teletext_struct* p_teletext, uint8_t data) {
+teletext_data(struct teletext_struct* p_teletext, uint8_t data, int is_dispen) {
   /* This function handles the pipelining of incoming signals, which is to say
    * that in real hardware, incoming signals have their visible effect some
    * number of cycles after initial receipt.
@@ -495,44 +509,69 @@ teletext_data(struct teletext_struct* p_teletext, uint8_t data) {
    * skew and 2 clocks of pipeline latency.
    */
   uint8_t queue_data = p_teletext->data_pipeline[0];
-  int is_dispen = p_teletext->dispen_pipeline[0];
+  int is_pipelined_dispen = p_teletext->dispen_pipeline[0];
 
-  /* A logic gate in IC37 and IC36 is used to set bit 6 in the data if DISPEN
-   * is low. This has the effect of avoiding control codes.
-   * We can get the same effect, a bit faster, by only sending data along if
-   * display is enabled.
+  /* NOTE: this logic is outside the SAA5050 chip, but put here in the
+   * pipeline handling logic for convenience.
+   * A logic gate in IC37 and IC36 is used to set bit 6 in the pipelined data
+   * byte if current DISPEN is low. This has the effect of avoiding control
+   * codes in the off-screen data bytes leading up to the start of a line.
    */
-  if (is_dispen) {
-    teletext_do_data_byte(p_teletext, queue_data);
+  if (!is_dispen) {
+    p_teletext->data_pipeline[2] |= 0x40;
   }
+
+  teletext_do_data_byte(p_teletext, queue_data);
+
   p_teletext->data_pipeline[0] = p_teletext->data_pipeline[1];
   p_teletext->data_pipeline[1] = p_teletext->data_pipeline[2];
   p_teletext->data_pipeline[2] = data;
 
-  /* The chip increments its scanline counter on the falling edge of display
-   * enable from the 6845.
+  /* The SAA5050 end-of-scanline logic triggers on LOSE going low, which is
+   * connected to the 6845 DISPEN.
+   * The logic is not simple.
+   * For the per-scanline state (colors, graphics mode, etc.) to be reset,
+   * the LOSE pin needs to be low for at least 2 cycles. We model this.
+   * For the scanline counter to increment, there is a complicated interplay
+   * between DEW (wired to hsync) and LOSE. Approximately: DEW resets a
+   * 1/4 speed (1MHz / 4) clock that looks for LOSE being low. If LOSE is
+   * only low briefly, the 1/4 speed clocking might actually miss it! We
+   * do not model this, but if DISPEN is only low for 1 clock, we don't
+   * advance the scanline counter.
+   * We should also hold the scanline state in reset for the duration of LOSE
+   * being low, but we currently only trigger on the negative going edge.
    */
-  if ((is_dispen == 0) && (p_teletext->curr_dispen == 1)) {
-    teletext_scanline_ended(p_teletext);
+  if ((is_pipelined_dispen == 0) &&
+      (p_teletext->dispen_pipeline[1] == 0) &&
+      (p_teletext->curr_dispen == 1)) {
+    teletext_reset_scanline_state(p_teletext);
+    teletext_advance_scanline(p_teletext);
   }
-  p_teletext->curr_dispen = is_dispen;
+  p_teletext->curr_dispen = is_pipelined_dispen;
 
   p_teletext->dispen_pipeline[0] = p_teletext->dispen_pipeline[1];
-  p_teletext->dispen_pipeline[1] = p_teletext->incoming_dispen;
+  p_teletext->dispen_pipeline[1] = is_dispen;
 }
 
 void
 teletext_render(struct teletext_struct* p_teletext,
-                struct render_character_1MHz* p_out,
-                struct render_character_1MHz* p_next_out) {
+                int is_odd_tick,
+                struct render_character_2MHz* p_out,
+                struct render_character_2MHz* p_next_out) {
   uint32_t i;
   uint32_t src_data_scanline;
   int do_render_rounded_scanline;
   uint8_t* p_src_data = p_teletext->p_render_character;
   uint32_t render_fg_color = p_teletext->render_fg_color;
   uint32_t bg_color = p_teletext->bg_color;
-  struct render_character_1MHz* p_black =
-      &p_teletext->render_character_1MHz_black;
+  /* Palette colors have channels of 0 or 1, so blending val with fg and
+   * (255 - val) with bg picks, per channel, 0, val, ~val or 255. That's the
+   * bg mask, with val's bits flipped in the channels where fg and bg differ.
+   */
+  uint32_t base_color = ((bg_color * 255) | 0xff000000);
+  uint32_t diff_mask = ((render_fg_color ^ bg_color) * 255);
+  struct render_character_2MHz* p_black =
+      &p_teletext->render_character_2MHz_black;
 
   if (!p_teletext->curr_dispen) {
     if (p_out) {
@@ -547,6 +586,11 @@ teletext_render(struct teletext_struct* p_teletext,
   if ((p_teletext->flash_active && !p_teletext->flash_visible_this_frame) ||
       (p_teletext->second_character_row_of_double &&
        !p_teletext->double_active)) {
+    /* Re-route to space. */
+    p_src_data = &s_teletext_generated_glyphs[0];
+  }
+
+  if (p_teletext->is_concealed) {
     /* Re-route to space. */
     p_src_data = &s_teletext_generated_glyphs[0];
   }
@@ -586,14 +630,13 @@ teletext_render(struct teletext_struct* p_teletext,
   assert(src_data_scanline < 20);
   p_src_data += (src_data_scanline * 16);
 
-  for (i = 0; i < 16; ++i) {
-    uint32_t color;
-    uint8_t val = p_src_data[i];
+  if (is_odd_tick) {
+    p_src_data += 8;
+  }
 
-    color = (val * render_fg_color);
-    color += ((255 - val) * bg_color);
-
-    p_out->host_pixels[i] = (color | 0xff000000);
+  for (i = 0; i < 8; ++i) {
+    uint32_t val = p_src_data[i];
+    p_out->host_pixels[i] = (base_color ^ ((val * 0x01010101) & diff_mask));
   }
 
   p_out = p_next_out;
@@ -606,14 +649,9 @@ teletext_render(struct teletext_struct* p_teletext,
     p_src_data += 16;
   }
 
-  for (i = 0; i < 16; ++i) {
-    uint32_t color;
-    uint8_t val = p_src_data[i];
-
-    color = (val * render_fg_color);
-    color += ((255 - val) * bg_color);
-
-    p_out->host_pixels[i] = (color | 0xff000000);
+  for (i = 0; i < 8; ++i) {
+    uint32_t val = p_src_data[i];
+    p_out->host_pixels[i] = (base_color ^ ((val * 0x01010101) & diff_mask));
   }
 }
 
@@ -626,20 +664,17 @@ teletext_RA_ISV_changed(struct teletext_struct* p_teletext,
 }
 
 void
-teletext_DISPEN_changed(struct teletext_struct* p_teletext, int value) {
-  /* The DISPEN signal is pipelined, just like the data bytes are pipelined.
-   * The affects of a changing DISPEN are committed in teletext_data() as they
-   * hit the head of the pipeline.
-   */
-  p_teletext->incoming_dispen = value;
-}
-
-void
 teletext_VSYNC_changed(struct teletext_struct* p_teletext, int value) {
   /* TODO: we've currently only wired this up to VSYNC lower but it will
    * suffice.
    */
   (void) value;
 
+  /* NOTE: the reverse engineered SAA5050 schematic suggests that the scanline
+   * counter is in fact held low while the VSYNC signal is asserted. i.e. it
+   * is level triggered whereas here we are edge triggered.
+   * Practically they are similar because it is unusual to be rendering pixel
+   * output while vsync is active!
+   */
   teletext_new_frame_started(p_teletext);
 }

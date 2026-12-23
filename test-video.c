@@ -368,18 +368,23 @@ video_test_out_of_frame() {
   /* Tests situations where the counters are outside of the defined frame, or
    * other parameters are outside of frame norms.
    */
+  uint32_t address;
   int64_t countdown = timing_get_countdown(g_p_timing);
   countdown = timing_advance_time(g_p_timing, (countdown - 20));
   /* Horizontal total to 7, while horiz_counter == 10. */
   video_crtc_write(g_p_video, 0, 0);
   video_crtc_write(g_p_video, 1, 7);
   test_expect_u32(10, g_p_video->horiz_counter);
+  address = g_p_video->address_counter;
   /* Timer should restore sanity by bringing horiz_counter back to 0. */
   test_expect_u32((246 * 2), video_test_get_timer());
   countdown = timing_advance_time(g_p_timing, 0);
   video_advance_crtc_timing(g_p_video);
 
   test_expect_u32(0, g_p_video->horiz_counter);
+  /* MA carries on counting as horiz_counter wraps. */
+  test_expect_u32(((address + 246) & 0x3FFF),
+                  (g_p_video->address_counter & 0x3FFF));
   test_expect_u32(0, g_p_video->scanline_counter);
   test_expect_u32(0, g_p_video->vert_counter);
   /* Timer should now be all the way to C4=R7. */
@@ -700,6 +705,9 @@ video_test_inactive_rendering() {
   test_expect_u32(0, g_p_video->is_wall_time_vsync_hit);
   test_expect_u32(1, g_p_video->num_vsyncs);
   test_expect_u32(1, g_p_video->crtc_frames);
+  /* 28 rows of 40 latched, plus C0. */
+  test_expect_u32(1120, g_p_video->address_counter_saved);
+  test_expect_u32(1152, g_p_video->address_counter);
   num_crtc_advances = g_p_video->num_crtc_advances;
   test_expect_u32((k_ticks_mode7_per_scanline * 2), video_test_get_timer());
 
@@ -710,6 +718,8 @@ video_test_inactive_rendering() {
   test_expect_u32(32, g_p_video->horiz_counter);
   test_expect_u32(4, g_p_video->scanline_counter);
   test_expect_u32(0, g_p_video->in_vsync);
+  test_expect_u32(1120, g_p_video->address_counter_saved);
+  test_expect_u32(1152, g_p_video->address_counter);
 
   /* Full frame of inactive rendering, leaving us at VSYNC lower. */
   countdown = timing_advance_time(g_p_timing,
@@ -728,6 +738,8 @@ video_test_inactive_rendering() {
   test_expect_u32(2, g_p_video->num_vsyncs);
   test_expect_u32(2, g_p_video->crtc_frames);
   test_expect_u32(0, (g_p_video->num_crtc_advances - num_crtc_advances));
+  test_expect_u32(1120, g_p_video->address_counter_saved);
+  test_expect_u32(1120, g_p_video->address_counter);
   test_expect_u32(k_ticks_mode7_per_frame, video_test_get_timer());
 
   g_p_video->is_wall_time_vsync_hit = 1;
@@ -800,6 +812,39 @@ video_test_inactive_rendering() {
   video_ula_write(g_p_video, 0, 0x10);
   test_expect_u32(5, g_p_video->horiz_counter);
   test_expect_u32(0, g_p_video->clock_tick_shift);
+}
+
+static void
+video_test_inactive_rendering_odd() {
+  /* Tests that state is maintained correctly when skipping rendering some
+   * frames on account of fast mode, starting skipping from an odd frame.
+   */
+  (void) timing_advance_time_delta(g_p_timing, k_ticks_mode7_to_vsync_even);
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (k_ticks_mode7_per_scanline * 2));
+  test_expect_u32(0, g_p_video->is_odd_frame);
+  test_expect_u32(32, g_p_video->horiz_counter);
+  test_expect_u32(0, g_p_video->in_vsync);
+  test_expect_u32(1, g_p_video->is_rendering_active);
+  test_expect_u32(3, render_get_vert_pos(g_p_render));
+  /* Rendering will go inactive at VSYNC raise / flyback. */
+  g_test_fast_flag = 1;
+  (void) timing_advance_time_delta(g_p_timing, k_ticks_mode7_per_frame);
+  test_expect_u32(1, g_p_video->is_odd_frame);
+  test_expect_u32(0, g_p_video->horiz_counter);
+  test_expect_u32(0, g_p_video->in_vsync);
+  test_expect_u32(0, g_p_video->is_rendering_active);
+  /* Would be 4, but rendering stopped at the vsync. */
+  test_expect_u32(0, render_get_vert_pos(g_p_render));
+
+  /* Rendering will go active next frame. */
+  g_p_video->is_wall_time_vsync_hit = 1;
+  (void) timing_advance_time_delta(g_p_timing, k_ticks_mode7_per_frame);
+  test_expect_u32(0, g_p_video->is_odd_frame);
+  test_expect_u32(32, g_p_video->horiz_counter);
+  test_expect_u32(0, g_p_video->in_vsync);
+  test_expect_u32(1, g_p_video->is_rendering_active);
+  test_expect_u32(3, render_get_vert_pos(g_p_render));
 }
 
 static void
@@ -1232,6 +1277,9 @@ video_test_inactive_non_interlace() {
   test_expect_u32(8, g_p_video->num_crtc_advances);
   test_expect_u32(35840, g_p_video->last_vsync_raise_ticks);
   test_expect_u32(-1, g_p_video->last_vsync_lower_ticks);
+  /* 35 rows of 40 latched. */
+  test_expect_u32(1400, g_p_video->address_counter_saved);
+  test_expect_u32(1400, g_p_video->address_counter);
   test_expect_u32(k_video_timer_jump_to_vsync_lower,
                   g_p_video->timer_fire_mode);
 
@@ -1251,6 +1299,8 @@ video_test_inactive_non_interlace() {
   test_expect_u32(8, g_p_video->num_crtc_advances);
   test_expect_u32(35840, g_p_video->last_vsync_raise_ticks);
   test_expect_u32(36096, g_p_video->last_vsync_lower_ticks);
+  test_expect_u32(1400, g_p_video->address_counter_saved);
+  test_expect_u32(1400, g_p_video->address_counter);
   /*test_expect_u32(k_video_timer_jump_full_frame, g_p_video->timer_fire_mode);*/
 
   (void) timing_advance_time_delta(g_p_timing, k_ticks_mode4ni_per_frame);
@@ -1268,6 +1318,8 @@ video_test_inactive_non_interlace() {
   test_expect_u32(8, g_p_video->num_crtc_advances);
   test_expect_u32(75776, g_p_video->last_vsync_raise_ticks);
   test_expect_u32(76032, g_p_video->last_vsync_lower_ticks);
+  test_expect_u32(1400, g_p_video->address_counter_saved);
+  test_expect_u32(1400, g_p_video->address_counter);
   /*test_expect_u32(k_video_timer_jump_full_frame, g_p_video->timer_fire_mode);*/
 
   (void) timing_advance_time_delta(g_p_timing, 32);
@@ -1282,7 +1334,209 @@ video_test_inactive_non_interlace() {
   test_expect_u32(115968, g_p_video->last_vsync_lower_ticks);
 }
 
-void video_test_scale_factor() {
+static void
+video_test_inactive_R1_write() {
+  /* Tests that an R1 write when not rendering applies only from the write
+   * onwards, for the address counter that the light pen reads.
+   */
+  uint64_t num_crtc_advances;
+
+  g_test_fast_flag = 1;
+
+  video_test_setup_mode_4_non_interlaced();
+
+  /* To VSYNC lower, with the timer jumping. */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (k_ticks_mode4ni_to_vsync +
+                                    (k_ticks_mode7_per_scanline * 2)));
+  test_expect_u32(0, g_p_video->is_rendering_active);
+  test_expect_u32(35, g_p_video->vert_counter);
+  test_expect_u32(2, g_p_video->scanline_counter);
+  num_crtc_advances = g_p_video->num_crtc_advances;
+
+  /* Into the second scanline of row 10 of the next frame. */
+  (void) timing_advance_time_delta(
+      g_p_timing,
+      ((30 + 80 + 1) * k_ticks_mode7_per_scanline));
+  video_crtc_write(g_p_video, 0, 1);
+  video_crtc_write(g_p_video, 1, 20);
+  test_expect_u32(1, (g_p_video->num_crtc_advances - num_crtc_advances));
+  test_expect_u32(10, g_p_video->vert_counter);
+  test_expect_u32(1, g_p_video->scanline_counter);
+
+  /* To VSYNC raise: rows 0-9 latched 40, rows 10-34 latched 20. The timer
+   * doesn't fire at VSYNC raise from here, so catch up, as a light pen strobe
+   * would.
+   */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (199 * k_ticks_mode7_per_scanline));
+  video_advance_crtc_timing(g_p_video);
+  test_expect_u32(35, g_p_video->vert_counter);
+  test_expect_u32(0, g_p_video->scanline_counter);
+  test_expect_u32(1, g_p_video->in_vsync);
+  test_expect_u32(900, g_p_video->address_counter_saved);
+  test_expect_u32(900, (g_p_video->address_counter & 0x3FFF));
+}
+
+static void
+video_test_inactive_R12_R13_write() {
+  /* Tests that R12/R13 writes when not rendering apply from the next frame
+   * start, for the address counter that the light pen reads.
+   */
+  uint64_t num_crtc_advances;
+
+  g_test_fast_flag = 1;
+
+  video_test_setup_mode_4_non_interlaced();
+
+  /* To VSYNC lower, with the timer jumping. The next frame start is 30
+   * scanlines on.
+   */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (k_ticks_mode4ni_to_vsync +
+                                    (k_ticks_mode7_per_scanline * 2)));
+  test_expect_u32(0, g_p_video->is_rendering_active);
+  num_crtc_advances = g_p_video->num_crtc_advances;
+
+  /* Before the frame start: latched there. */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (29 * k_ticks_mode7_per_scanline));
+  video_crtc_write(g_p_video, 0, 13);
+  video_crtc_write(g_p_video, 1, 0x10);
+  test_expect_u32(0, g_p_video->has_skipped_frame_start_address);
+
+  /* After it: for the frame after. */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (2 * k_ticks_mode7_per_scanline));
+  video_crtc_write(g_p_video, 1, 0x20);
+  video_crtc_write(g_p_video, 0, 12);
+  video_crtc_write(g_p_video, 1, 0x01);
+  test_expect_u32(1, g_p_video->has_skipped_frame_start_address);
+  test_expect_u32(0x10, g_p_video->skipped_frame_start_address);
+
+  /* To VSYNC lower: 35 rows of 40 on from 0x10. */
+  (void) timing_advance_time_delta(
+      g_p_timing,
+      (k_ticks_mode4ni_per_frame - (31 * k_ticks_mode7_per_scanline)));
+  test_expect_u32(0, (g_p_video->num_crtc_advances - num_crtc_advances));
+  test_expect_u32(0, g_p_video->has_skipped_frame_start_address);
+  test_expect_u32((0x10 + 1400), g_p_video->address_counter_saved);
+  test_expect_u32((0x10 + 1400), g_p_video->address_counter);
+
+  /* A frame later, from 0x120. */
+  (void) timing_advance_time_delta(g_p_timing, k_ticks_mode4ni_per_frame);
+  test_expect_u32(0, (g_p_video->num_crtc_advances - num_crtc_advances));
+  test_expect_u32((0x120 + 1400), g_p_video->address_counter_saved);
+
+  /* A catch-up stepping over a skipped frame start latches the old value. */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (32 * k_ticks_mode7_per_scanline));
+  video_crtc_write(g_p_video, 0, 13);
+  video_crtc_write(g_p_video, 1, 0x30);
+  test_expect_u32(1, g_p_video->has_skipped_frame_start_address);
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (16 * k_ticks_mode7_per_scanline));
+  video_advance_crtc_timing(g_p_video);
+  test_expect_u32(0, g_p_video->has_skipped_frame_start_address);
+  test_expect_u32(2, g_p_video->vert_counter);
+  test_expect_u32(2, g_p_video->scanline_counter);
+  test_expect_u32((0x120 + 80), g_p_video->address_counter_saved);
+}
+
+static void
+video_test_inactive_R6_write() {
+  /* Tests that an R6 write when not rendering applies only from the write
+   * onwards. The 6845 counts frames on the R6 hit, which selects the
+   * interlace field, so moving R6 above the current row mid-frame means no
+   * frame is counted, and the following VSYNCs stay on the correct field.
+   */
+  uint64_t num_crtc_advances;
+
+  g_test_fast_flag = 1;
+
+  /* MODE 4 timing, interlaced. */
+  video_crtc_write(g_p_video, 0, 4);
+  video_crtc_write(g_p_video, 1, 38);
+  video_crtc_write(g_p_video, 0, 5);
+  video_crtc_write(g_p_video, 1, 0);
+  video_crtc_write(g_p_video, 0, 6);
+  video_crtc_write(g_p_video, 1, 32);
+  video_crtc_write(g_p_video, 0, 7);
+  video_crtc_write(g_p_video, 1, 35);
+  video_crtc_write(g_p_video, 0, 8);
+  video_crtc_write(g_p_video, 1, 1);
+  video_crtc_write(g_p_video, 0, 9);
+  video_crtc_write(g_p_video, 1, 7);
+
+  /* To VSYNC lower, with the timer jumping full frames. */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (k_ticks_mode4ni_to_vsync +
+                                    k_ticks_mode7_per_half_scanline +
+                                    (k_ticks_mode7_per_scanline * 2)));
+  test_expect_u32(0, g_p_video->is_rendering_active);
+  test_expect_u32(k_video_timer_jump_full_frame, g_p_video->timer_fire_mode);
+  test_expect_u32(1, g_p_video->crtc_frames);
+  test_expect_u32(36160, g_p_video->last_vsync_lower_ticks);
+  num_crtc_advances = g_p_video->num_crtc_advances;
+
+  /* Into row 23 of the next frame, past the new R6 but short of the old. */
+  (void) timing_advance_time_delta(
+      g_p_timing,
+      ((30 + (23 * 8) + 1) * k_ticks_mode7_per_scanline));
+  video_crtc_write(g_p_video, 0, 6);
+  video_crtc_write(g_p_video, 1, 12);
+  test_expect_u32(1, (g_p_video->num_crtc_advances - num_crtc_advances));
+  test_expect_u32(23, g_p_video->vert_counter);
+  test_expect_u32(1, g_p_video->crtc_frames);
+
+  /* Through this frame's VSYNC and two more frames, to VSYNC raise. This
+   * frame had no R6 hit, so it isn't counted.
+   */
+  (void) timing_advance_time_delta(g_p_timing,
+                                   (721 * k_ticks_mode7_per_scanline));
+  video_advance_crtc_timing(g_p_video);
+  test_expect_u32(1, g_p_video->in_vsync);
+  test_expect_u32(3, g_p_video->crtc_frames);
+  test_expect_u32(0, g_p_video->is_odd_frame);
+  test_expect_u32(155968, g_p_video->last_vsync_raise_ticks);
+  test_expect_u32(116224, g_p_video->last_vsync_lower_ticks);
+}
+
+static void
+video_test_adjust_assert() {
+  /* Test an elusive assert when starting a new frame, sometimes hit when
+   * pressing Break as LinearTTX.ssd ran.
+   */
+  video_test_setup_mode_4_non_interlaced();
+
+  /* Need interlace on for the dummy raster row. */
+  video_crtc_write(g_p_video, 0, 8);
+  video_crtc_write(g_p_video, 1, 1);
+
+  (void) timing_advance_time_delta(g_p_timing, k_ticks_mode4ni_per_frame);
+  video_advance_crtc_timing(g_p_video);
+  test_expect_u32(1, g_p_video->crtc_frames);
+  test_expect_u32(0, g_p_video->horiz_counter);
+  test_expect_u32(1, g_p_video->in_dummy_raster);
+
+  test_expect_u32(0, g_p_video->is_vert_adjust_pending);
+  test_expect_u32(0, g_p_video->is_in_vert_adjust);
+
+  /* Arrange for R5 miss. */
+  video_crtc_write(g_p_video, 0, 5);
+  video_crtc_write(g_p_video, 1, 1);
+
+  /* Finish frame. */
+  (void) timing_advance_time_delta(g_p_timing, k_ticks_mode7_per_scanline);
+  video_advance_crtc_timing(g_p_video);
+
+  test_expect_u32(0, g_p_video->horiz_counter);
+  test_expect_u32(0, g_p_video->vert_counter);
+  test_expect_u32(0, g_p_video->in_dummy_raster);
+}
+
+static void
+video_test_scale_factor() {
   /* Test for an assert that occured when the video system was operating with
    * a timing scale.
    */
@@ -1389,6 +1643,26 @@ video_test() {
 
   video_test_init();
   video_test_inactive_non_interlace();
+  video_test_end();
+
+  video_test_init();
+  video_test_inactive_R1_write();
+  video_test_end();
+
+  video_test_init();
+  video_test_inactive_R6_write();
+  video_test_end();
+
+  video_test_init();
+  video_test_inactive_R12_R13_write();
+  video_test_end();
+
+  video_test_init();
+  video_test_adjust_assert();
+  video_test_end();
+
+  video_test_init();
+  video_test_inactive_rendering_odd();
   video_test_end();
 
   g_timing_scale_factor = 8;

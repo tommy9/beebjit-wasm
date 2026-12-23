@@ -1,4 +1,5 @@
 #include "jit_optimizer.h"
+#include "jit_optimizer_values.h"
 
 #include "defs_6502.h"
 #include "jit_metadata.h"
@@ -12,8 +13,6 @@
 #include <assert.h>
 #include <string.h>
 
-static const int32_t k_value_unknown = -1;
-
 static void
 jit_optimizer_merge_opcodes(struct jit_opcode_details* p_opcodes) {
   struct jit_opcode_details* p_prev_opcode = NULL;
@@ -26,7 +25,7 @@ jit_optimizer_merge_opcodes(struct jit_opcode_details* p_opcodes) {
     uint8_t optype;
     int32_t uopcode = -1;
 
-    if (p_opcode->ends_block) {
+    if (p_opcode->is_rewritten) {
       continue;
     }
 
@@ -73,117 +72,22 @@ jit_optimizer_merge_opcodes(struct jit_opcode_details* p_opcodes) {
 static void
 jit_optimizer_calculate_known_values(struct jit_opcode_details* p_opcodes) {
   struct jit_opcode_details* p_opcode;
-  int32_t reg_a = k_value_unknown;
-  int32_t reg_x = k_value_unknown;
-  int32_t reg_y = k_value_unknown;
-  int32_t flag_carry = k_value_unknown;
-  int32_t flag_decimal = k_value_unknown;
+  struct jit_known_values values;
+  jit_known_values_reset(&values);
 
   for (p_opcode = p_opcodes;
        p_opcode->addr_6502 != -1;
        p_opcode += p_opcode->num_bytes_6502) {
-    uint16_t operand_6502 = p_opcode->operand_6502;
-    uint8_t optype = p_opcode->optype_6502;
-    uint8_t opreg = p_opcode->opreg_6502;
-    uint8_t opmode = p_opcode->opmode_6502;
-    int changes_carry = g_optype_changes_carry[optype];
+    p_opcode->reg_a = values.reg_a;
+    p_opcode->reg_x = values.reg_x;
+    p_opcode->reg_y = values.reg_y;
+    p_opcode->flag_carry = values.flag_carry;
+    p_opcode->flag_decimal = values.flag_decimal;
 
-    p_opcode->reg_a = reg_a;
-    p_opcode->reg_x = reg_x;
-    p_opcode->reg_y = reg_y;
-    p_opcode->flag_carry = flag_carry;
-    p_opcode->flag_decimal = flag_decimal;
-
-    if (p_opcode->ends_block) {
-      continue;
-    }
-
-    switch (optype) {
-    case k_clc:
-    case k_bcs:
-      flag_carry = 0;
-      break;
-    case k_sec:
-    case k_bcc:
-      flag_carry = 1;
-      break;
-    case k_dey:
-      if (reg_y != k_value_unknown) {
-        reg_y = (uint8_t) (reg_y - 1);
-      }
-      break;
-    case k_txa:
-      reg_a = reg_x;
-      break;
-    case k_tya:
-      reg_a = reg_y;
-      break;
-    case k_ldy:
-      if ((opmode == k_imm) && (!p_opcode->is_dynamic_operand)) {
-        reg_y = operand_6502;
-      } else {
-        reg_y = k_value_unknown;
-      }
-      break;
-    case k_ldx:
-      if ((opmode == k_imm) && !p_opcode->is_dynamic_operand) {
-        reg_x = operand_6502;
-      } else {
-        reg_x = k_value_unknown;
-      }
-      break;
-    case k_tay:
-      reg_y = reg_a;
-      break;
-    case k_lda:
-      if ((opmode == k_imm) && !p_opcode->is_dynamic_operand) {
-        reg_a = operand_6502;
-      } else {
-        reg_a = k_value_unknown;
-      }
-      break;
-    case k_tax:
-      reg_x = reg_a;
-      break;
-    case k_iny:
-      if (reg_y != k_value_unknown) {
-        reg_y = (uint8_t) (reg_y + 1);
-      }
-      break;
-    case k_dex:
-      if (reg_x != k_value_unknown) {
-        reg_x = (uint8_t) (reg_x - 1);
-      }
-      break;
-    case k_cld:
-      flag_decimal = 0;
-      break;
-    case k_inx:
-      if (reg_x != k_value_unknown) {
-        reg_x = (uint8_t) (reg_x + 1);
-      }
-      break;
-    case k_sed:
-      flag_decimal = 1;
-      break;
-    default:
-      switch (opreg) {
-      case k_a:
-        reg_a = k_value_unknown;
-        break;
-      case k_x:
-        reg_x = k_value_unknown;
-        break;
-      case k_y:
-        reg_y = k_value_unknown;
-        break;
-      default:
-        break;
-      }
-      if (changes_carry) {
-        flag_carry = k_value_unknown;
-      }
-      break;
+    if (!p_opcode->is_rewritten) {
+      jit_known_values_step(&values, p_opcode->optype_6502,
+                            p_opcode->opmode_6502, p_opcode->opreg_6502,
+                            p_opcode->operand_6502, p_opcode->is_dynamic_operand);
     }
   }
 }
@@ -204,10 +108,10 @@ jit_optimizer_replace_uops(struct jit_opcode_details* p_opcodes) {
     int do_eliminate_check_bcd = 0;
     int do_eliminate_load_carry = 0;
 
-    /* The transforms below will crash if we've written the opcode to be an
+    /* The transforms below will crash if we've rewritten the opcode to be an
      * interp or inturbo bail.
      */
-    if (p_opcode->ends_block) {
+    if (p_opcode->is_rewritten) {
       continue;
     }
 
@@ -275,6 +179,11 @@ jit_optimizer_replace_uops(struct jit_opcode_details* p_opcodes) {
         do_eliminate_load_carry = 1;
       }
       had_check_bcd = 1;
+      break;
+    case k_sed:
+    case k_plp:
+      /* An earlier check_bcd no longer vouches for the decimal flag. */
+      had_check_bcd = 0;
       break;
     case k_sta:
       if (p_opcode->reg_a == k_value_unknown) {
@@ -466,6 +375,11 @@ jit_optimizer_collapse_indefinite_loops(struct jit_opcode_details* p_opcodes,
     uint16_t target_addr;
     uint8_t opmode;
     uint8_t optype = p_opcode->optype_6502;
+    /* E.g. a dynamic opcode, now an inturbo bail. */
+    if (p_opcode->is_rewritten) {
+      is_collapsible = 0;
+      break;
+    }
     switch (optype) {
     case k_lda:
     case k_cmp:
@@ -567,6 +481,7 @@ jit_optimizer_collapse_indefinite_loops(struct jit_opcode_details* p_opcodes,
   }
 
   p_opcode->ends_block = 1;
+  p_opcode->is_rewritten = 1;
   p_opcode += p_opcode->num_bytes_6502;
   p_opcode->addr_6502 = -1;
 }
@@ -618,6 +533,11 @@ jit_optimizer_collapse_delay_loops(struct jit_opcode_details* p_opcodes,
     uint16_t target_addr;
     int32_t index;
     uint8_t optype = p_opcode->optype_6502;
+    /* E.g. a dynamic opcode, now an inturbo bail. */
+    if (p_opcode->is_rewritten) {
+      is_collapsible = 0;
+      break;
+    }
     switch (optype) {
     case k_nop:
       break;
@@ -670,6 +590,7 @@ jit_optimizer_collapse_delay_loops(struct jit_opcode_details* p_opcodes,
 
   /* Block ends at the branch. */
   p_opcode->ends_block = 1;
+  p_opcode->is_rewritten = 1;
   p_opcode += p_opcode->num_bytes_6502;
   p_opcode->addr_6502 = -1;
 
@@ -755,7 +676,7 @@ jit_optimizer_eliminate_mode_loads(struct jit_opcode_details* p_opcodes) {
     int is_changing_addr_reg = 0;
     int is_tricky_opcode = 0;
 
-    if (p_opcode->ends_block) {
+    if (p_opcode->is_rewritten) {
       continue;
     }
 
@@ -869,7 +790,7 @@ jit_optimizer_eliminate_nz_flag_saving(struct jit_opcode_details* p_opcodes) {
     uint32_t num_uops = p_opcode->num_uops;
     uint32_t i_uops;
 
-    if (p_opcode->ends_block) {
+    if (p_opcode->is_rewritten) {
       continue;
     }
 
@@ -952,12 +873,24 @@ jit_optimizer_eliminate_c_v_flag_saving(struct jit_opcode_details* p_opcodes) {
     int had_save_overflow = 0;
     int32_t index;
 
-    if (p_opcode->ends_block) {
+    if (p_opcode->is_rewritten) {
       continue;
     }
 
     if (p_opcode->is_eliminated) {
       continue;
+    }
+
+    /* CLI checks for a pending IRQ, which trashes the host flags, and then
+     * bounces into the interpreter to re-run the CLI. Commit the carry /
+     * overflow early, here, so that the fixup locations are recorded as being
+     * in the JIT registers, not the host flags.
+     * For the debug callout, make sure carry / overflow are in their registers.
+     */
+    if ((p_opcode->optype_6502 == k_cli) ||
+        (p_opcode->uops[0].uopcode == k_opcode_debug)) {
+      p_save_carry_uop = NULL;
+      p_save_overflow_uop = NULL;
     }
 
     if (p_save_carry_uop != NULL) {
@@ -1123,7 +1056,7 @@ jit_optimizer_eliminate_axy_loads(struct jit_opcode_details* p_opcodes) {
     struct asm_uop* p_countdown_uop = NULL;
     int is_self_modify_invalidated = p_opcode->self_modify_invalidated;
 
-    if (p_opcode->ends_block) {
+    if (p_opcode->is_rewritten) {
       continue;
     }
 
@@ -1362,6 +1295,45 @@ jit_optimizer_merge_countdowns(struct jit_opcode_details* p_opcodes) {
   }
 }
 
+static void
+jit_optimizer_keep_code_for_all_opcodes(struct jit_opcode_details* p_opcodes) {
+  struct jit_opcode_details* p_opcode;
+
+  for (p_opcode = p_opcodes;
+       p_opcode->addr_6502 != -1;
+       p_opcode += p_opcode->num_bytes_6502) {
+    uint32_t i_uops;
+    uint32_t num_uops = p_opcode->num_uops;
+    int32_t nop_index = -1;
+    int has_code = 0;
+
+    /* Merged into the previous opcode, which does its work. */
+    if (p_opcode->is_eliminated) {
+      continue;
+    }
+
+    for (i_uops = 0; i_uops < num_uops; ++i_uops) {
+      if (!p_opcode->uops[i_uops].is_eliminated) {
+        has_code = 1;
+      } else if ((nop_index == -1) &&
+                 !((i_uops == 0) && p_opcode->has_prefix_uop) &&
+                 !((i_uops == (num_uops - 1)) && p_opcode->has_postfix_uop)) {
+        nop_index = i_uops;
+      }
+    }
+
+    /* An opcode with no host code would share its self-modify invalidation
+     * pointer with the previous opcode that has code. If that previous opcode
+     * is a store that modifies this opcode, the invalidation would land in
+     * host code that has already run. Give the opcode a host NOP so that a
+     * write to it invalidates ahead of its execution.
+     */
+    if (!has_code && (nop_index != -1)) {
+      asm_make_uop0(&p_opcode->uops[nop_index], k_opcode_NOP);
+    }
+  }
+}
+
 void
 jit_optimizer_optimize_pre_rewrite(struct jit_opcode_details* p_opcodes,
                                    struct jit_metadata* p_metadata,
@@ -1416,4 +1388,9 @@ jit_optimizer_optimize_post_rewrite(struct jit_opcode_details* p_opcodes) {
 
   /* Pass 5: eliminate repeated mode loads, e.g EOR ($70),Y STA ($70),Y. */
   jit_optimizer_eliminate_mode_loads(p_opcodes);
+
+  /* Pass 6: make sure every opcode has some host code, so that self-modifying
+   * writes to it invalidate ahead of its execution.
+   */
+  jit_optimizer_keep_code_for_all_opcodes(p_opcodes);
 }

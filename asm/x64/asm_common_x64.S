@@ -34,7 +34,7 @@ ASM_SYM(asm_enter_common):
   # PARAM2 is start address, in either rsi or rdx. Either way it needs saving
   # as it will be overwritten.
   push REG_PARAM2
-  mov REG_CONTEXT, REG_PARAM1
+  lea REG_CONTEXT, [REG_PARAM1 + K_CONTEXT_REG_OFFSET]
   mov REG_COUNTDOWN, REG_PARAM3
 
   mov REG_SCRATCH1, 0
@@ -52,16 +52,14 @@ ASM_SYM(asm_enter_common):
   mov REG_6502_CF_64, 0
   mov REG_6502_ID_F_64, 0
 
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
-  # In the x64 JIT model, the 6502 S register is stored as a register
-  # value that can also be used as an x64 pointers to where it indexes.
-  or [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_S], REG_MEM_32
-  or DWORD PTR [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_S], 0x100
-  call ASM_SYM(asm_restore_AXYS_PC_flags)
-
   # This register points to an offset (0x80) in the zero page. This enables us
   # to use a signed 8-bit addressing mode to hit all of 0x00 - 0xFF.
+  # Must be set up before asm_restore_AXYS_PC_flags, which uses it.
   lea REG_MEM, [REG_MEM + REG_MEM_OFFSET]
+
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
+  call ASM_SYM(asm_restore_AXYS_PC_flags)
 
   pop REG_SCRATCH1
   # At this point: stack aligned to 8 bytes, not 16.
@@ -374,7 +372,11 @@ ASM_SYM(asm_save_AXYS_PC_flags):
   mov [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_A], REG_6502_A_32
   mov [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_X], REG_6502_X_32
   mov [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_Y], REG_6502_Y_32
-  mov [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_S], REG_6502_S_32
+  # In the x64 JIT model, the 6502 S register is held as an x64 pointer to
+  # the stack byte it indexes. The state struct holds just the 6502 value, so
+  # strip the pointer bits here and re-add them in the restore.
+  movzx REG_SCRATCH1_32, REG_6502_S
+  mov [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_S], REG_SCRATCH1_32
 
   call ASM_SYM(asm_asm_emit_intel_flags_to_scratch)
 
@@ -391,6 +393,9 @@ ASM_SYM(asm_restore_AXYS_PC_flags):
   mov REG_6502_X_32, [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_X]
   mov REG_6502_Y_32, [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_Y]
   mov REG_6502_S_32, [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_S]
+  # Convert S to its pointer form: see asm_save_AXYS_PC_flags. REG_MEM is the
+  # memory base this run was entered with, plus REG_MEM_OFFSET.
+  lea REG_6502_S_64, [REG_MEM + REG_6502_S_64 + (0x100 - REG_MEM_OFFSET)]
   # Restore 6502 IP.
   # May not be used / set by every asm backend.
   mov REG_6502_PC_32, [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_PC]
@@ -462,15 +467,25 @@ ASM_SYM(asm_push_from_scratch_END):
 .globl ASM_SYM(asm_push_word_from_scratch_END)
 ASM_SYM(asm_push_word_from_scratch):
 
-  xchg REG_SCRATCH1_8, REG_SCRATCH1_8_HI
-  mov [REG_6502_S_64], REG_SCRATCH1_8
-  lea REG_SCRATCH2, [REG_6502_S_64 - 1]
-  mov REG_6502_S, REG_SCRATCH2_8
+  # Push with a single 16-bit store, like the JIT's JSR, so that a JIT RTS
+  # (a 16-bit load) can store forward from it. The two bytes are onle
+  lahf
+  test REG_6502_S, REG_6502_S
+  je asm_push_word_from_scratch_wrap
+  mov WORD PTR [REG_6502_S_64 - 1], REG_SCRATCH1_16
+  sub REG_6502_S, 2
+  jmp asm_push_word_from_scratch_done
 
+asm_push_word_from_scratch_wrap:
   xchg REG_SCRATCH1_8, REG_SCRATCH1_8_HI
   mov [REG_6502_S_64], REG_SCRATCH1_8
-  lea REG_SCRATCH2, [REG_6502_S_64 - 1]
-  mov REG_6502_S, REG_SCRATCH2_8
+  dec REG_6502_S
+  xchg REG_SCRATCH1_8, REG_SCRATCH1_8_HI
+  mov [REG_6502_S_64], REG_SCRATCH1_8
+  dec REG_6502_S
+
+asm_push_word_from_scratch_done:
+  sahf
 
 ASM_SYM(asm_push_word_from_scratch_END):
   ret
@@ -511,12 +526,15 @@ ASM_SYM(asm_pull_word_to_scratch_END):
 .globl ASM_SYM(asm_debug)
 .globl ASM_SYM(asm_debug_END)
 ASM_SYM(asm_debug):
-  # Some optimizations cache values across opcodes in REG_ADDR or host flags.
-  # So they must be saved.
-  pushfq
+  # Some optimizations cache values across opcodes in REG_ADDR, so save it.
+  # The optimizer makes sure carry and overflow are in their registers at a
+  # debug opcode. The only 6502 state in the host flags is N / Z, which lahf /
+  # sahf preserves much more cheaply than
+  # pushfq / popfq.
   push REG_ADDR
 
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
 
   call ASM_SYM(asm_save_AXYS_PC_flags)
 
@@ -524,23 +542,41 @@ ASM_SYM(asm_debug):
   mov REG_SCRATCH1, [rsp]
   mov [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_HOST_PC], REG_SCRATCH1_32
 
+  # The 6502 registers that live in caller-saved registers, for when the
+  # debugger doesn't stop and so changes nothing. The save's lahf left the host
+  # flags in ah.
+  push REG_6502_A_64
+  push REG_6502_Y_64
+  push REG_6502_S_64
+  push REG_6502_PC
   push REG_CONTEXT
-  # NOTE: doesn't trash REG_CONTEXT because both param1 and context are
-  # currently rdi.
-  mov REG_PARAM1, REG_CONTEXT
+  # Fetch the callback before param1 is set up: param1 and REG_CONTEXT are the
+  # same register in the AMD64 calling convention.
+  mov REG_SCRATCH3, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_DEBUG_CALLBACK]
+  lea REG_PARAM1, [REG_CONTEXT - K_CONTEXT_REG_OFFSET]
   mov REG_PARAM2, 0
-  # Win x64 shadow space convention.
-  sub rsp, 32
-  call [REG_CONTEXT + K_CONTEXT_OFFSET_DEBUG_CALLBACK]
-  add rsp, 32
+  # Win x64 shadow space convention, plus 8 for 16 byte stack alignment.
+  sub rsp, 40
+  call REG_SCRATCH3
+  add rsp, 40
+  test REG_RETURN_32, REG_RETURN_32
   pop REG_CONTEXT
+  pop REG_6502_PC
+  pop REG_6502_S_64
+  pop REG_6502_Y_64
+  pop REG_6502_A_64
+  jne debug_restore
+  sahf
+  pop REG_ADDR
+  ret
 
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+debug_restore:
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
   call ASM_SYM(asm_restore_AXYS_PC_flags)
   # TODO: handle different 6502 PC!
-
   pop REG_ADDR
-  popf
 
   ret
 

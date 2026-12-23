@@ -27,5 +27,8 @@ intptr_t os_window_get_handle(struct os_window_struct* p_window);
 void os_window_sync_buffer_to_screen(struct os_window_struct* p_window);
 void os_window_process_events(struct os_window_struct* p_window);
 int os_window_is_closed(struct os_window_struct* p_window);
+#ifdef __EMSCRIPTEN__
+void os_window_web_process_events(struct os_window_struct* p_window);
+#endif
 
 #endif /* BEEBJIT_OS_WINDOW_H */

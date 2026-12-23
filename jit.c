@@ -84,7 +84,6 @@ jit_interp_instruction_callback(void* p,
                                 int next_is_irq,
                                 int irq_pending) {
   int32_t next_block;
-  int32_t next_block_prev;
   uint8_t opmem;
 
   struct jit_metadata* p_metadata;
@@ -119,20 +118,13 @@ jit_interp_instruction_callback(void* p,
     return 0;
   }
 
+  /* If there's no JIT code at the next PC (next block == -1), exit to it and we
+   * will compile. We need this to avoid staying trapped in the interpreter.
+   * More typically, exit if our next PC is the start of a JIT block. By
+   * respecting JIT block boundaries, we avoid fragmenting the blocks.
+   */
   next_block = jit_metadata_get_code_block(p_metadata, next_pc);
-  if (next_block == -1) {
-    /* Always consider an address with no JIT code to be a new block
-     * boundary. Without this, an RTI to an uncompiled region will stay stuck
-     * in the interpreter.
-     */
-    return 1;
-  }
-
-  next_block_prev = jit_metadata_get_code_block(p_metadata, (next_pc - 1));
-  if (next_block != next_block_prev) {
-    /* If the instruction we're about to execute is at the start of a JIT
-     * block, bounce back into JIT at this clean boundary.
-     */
+  if ((next_block == -1) || (next_block == next_pc)) {
     return 1;
   }
 
@@ -185,7 +177,8 @@ static void
 jit_destroy(struct cpu_driver* p_cpu_driver) {
   struct jit_struct* p_jit = (struct jit_struct*) p_cpu_driver;
   struct cpu_driver* p_inturbo_cpu_driver =
-      (struct cpu_driver*) p_jit->p_inturbo;
+      (struct cpu_driver*) ((uint8_t*) p_jit->p_inturbo -
+                            K_CONTEXT_REG_OFFSET);
   struct cpu_driver* p_interp_cpu_driver = (struct cpu_driver*) p_jit->p_interp;
 
   jit_metadata_destroy(p_jit->p_metadata);
@@ -258,18 +251,6 @@ jit_set_memory_written_callback(struct cpu_driver* p_cpu_driver,
       p_memory_written_callback_object);
 }
 
-static void
-jit_apply_flags(struct cpu_driver* p_cpu_driver,
-                uint32_t flags_set,
-                uint32_t flags_clear) {
-  struct jit_struct* p_jit = (struct jit_struct*) p_cpu_driver;
-  struct cpu_driver* p_interp_driver = (struct cpu_driver*) p_jit->p_interp;
-
-  p_interp_driver->p_funcs->apply_flags(p_interp_driver,
-                                        flags_set,
-                                        flags_clear);
-}
-
 static uint32_t
 jit_get_flags(struct cpu_driver* p_cpu_driver) {
   struct jit_struct* p_jit = (struct jit_struct*) p_cpu_driver;
@@ -299,7 +280,6 @@ static void
 jit_memory_range_invalidate(struct cpu_driver* p_cpu_driver,
                             uint16_t addr_6502,
                             uint32_t len) {
-  uint32_t i;
   void* p_block_ptr;
 
   struct jit_struct* p_jit = (struct jit_struct*) p_cpu_driver;
@@ -324,26 +304,26 @@ jit_memory_range_invalidate(struct cpu_driver* p_cpu_driver,
                              p_block_ptr,
                              (len * K_JIT_BYTES_PER_BYTE));
 
-  for (i = addr_6502; i < addr_end_6502; ++i) {
-    int32_t code_block = jit_metadata_get_code_block(p_metadata, i);
-    /* We assume we're not executing in the middle of a JIT block. Therefore,
-     * we can invalidate the entire range simply by making sure the very
-     * start of every code block is invalidated. This is possible now that
-     * the invalidation pointer is inclusive of any block countdown prefix.
-     */
-    if (code_block == (int32_t) i) {
-      void* p_jit_ptr = jit_metadata_get_host_jit_ptr(p_metadata, i);
-      asm_jit_invalidate_code_at(p_jit_ptr);
-    }
-    if (code_block != -1) {
-      jit_metadata_set_code_block(p_metadata, i, -1);
-    }
-    jit_metadata_make_jit_ptr_no_code(p_metadata, i);
-  }
+  jit_metadata_invalidate_range(p_metadata, addr_6502, len);
 
   asm_jit_finish_code_updates(p_jit->p_asm);
 
   jit_compiler_memory_range_invalidate(p_jit->p_compiler, addr_6502, len);
+}
+
+static void
+jit_apply_flags(struct cpu_driver* p_cpu_driver,
+                uint32_t flags_set,
+                uint32_t flags_clear) {
+  struct jit_struct* p_jit = (struct jit_struct*) p_cpu_driver;
+  struct cpu_driver* p_interp_driver = (struct cpu_driver*) p_jit->p_interp;
+
+  p_interp_driver->p_funcs->apply_flags(p_interp_driver,
+                                        flags_set,
+                                        flags_clear);
+  if (flags_set & k_cpu_flag_hard_reset) {
+    jit_memory_range_invalidate(p_cpu_driver, 0, k_6502_addr_space_size);
+  }
 }
 
 static char*
@@ -629,86 +609,15 @@ jit_compile(struct jit_struct* p_jit,
   return countdown;
 }
 
-static void
-jit_safe_hex_convert(char* p_buf, void* p_ptr) {
-  size_t i;
-  size_t val = (size_t) p_ptr;
-  for (i = 0; i < 8; ++i) {
-    char c1 = (val & 0x0f);
-    char c2 = ((val & 0xf0) >> 4);
-
-    if (c1 < 10) {
-      c1 = '0' + c1;
-    } else {
-      c1 = 'a' + (c1 - 10);
-    }
-    if (c2 < 10) {
-      c2 = '0' + c2;
-    } else {
-      c2 = 'a' + (c2 - 10);
-    }
-
-    p_buf[16 - 2 - (i * 2) + 1] = c1;
-    p_buf[16 - 2 - (i * 2) ] = c2;
-
-    val >>= 8;
-  }
-}
-
-static void
-fault_reraise(void* p_pc,
-              void* p_addr,
-              int is_illegal,
-              int is_write,
-              int is_exec) {
-  int ret;
-  char hex_buf[16];
-  char digit;
-
-  static const char* p_msg = "FAULT: pc ";
-  static const char* p_msg2 = ", addr ";
-  static const char* p_msg3 = ", write ";
-  static const char* p_msg4 = ", exec ";
-  static const char* p_msg5 = ", illegal ";
-  static const char* p_msg6 = "\n";
-
-  ret = write(2, p_msg, strlen(p_msg));
-  jit_safe_hex_convert(&hex_buf[0], p_pc);
-  ret = write(2, hex_buf, sizeof(hex_buf));
-  ret = write(2, p_msg2, strlen(p_msg2));
-  jit_safe_hex_convert(&hex_buf[0], p_addr);
-  ret = write(2, hex_buf, sizeof(hex_buf));
-  ret = write(2, p_msg3, strlen(p_msg3));
-  if (is_write == -1) {
-    digit = '?';
-  } else {
-    digit = ('0' + is_write);
-  }
-  ret = write(2, &digit, 1);
-  ret = write(2, p_msg4, strlen(p_msg4));
-  if (is_exec == -1) {
-    digit = '?';
-  } else {
-    digit = ('0' + is_exec);
-  }
-  ret = write(2, &digit, 1);
-  ret = write(2, p_msg5, strlen(p_msg5));
-  digit = ('0' + is_illegal);
-  ret = write(2, &digit, 1);
-  ret = write(2, p_msg6, strlen(p_msg6));
-
-  (void) ret;
-
-  os_fault_bail();
-}
-
-static void
+static int
 jit_handle_fault(uintptr_t* p_host_pc,
                  uintptr_t host_fault_addr,
                  int is_illegal,
                  int is_exec,
                  int is_write,
-                 uintptr_t host_context) {
+                 int is_trap,
+                 uintptr_t host_context,
+                 uintptr_t* p_host_param) {
   struct jit_struct* p_jit;
   int32_t addr_6502 = -1;
   uintptr_t new_pc = *p_host_pc;
@@ -717,9 +626,16 @@ jit_handle_fault(uintptr_t* p_host_pc,
   void* p_fault_pc = (void*) *p_host_pc;
   void* p_fault_addr = (void*) host_fault_addr;
 
+  if (is_trap) {
+    /* x64: an int3 compile marker, i.e. an uncompiled host block or code
+     * invalidated by a write. Anything else isn't ours.
+     */
+    return asm_jit_handle_trap(p_host_pc, p_host_param);
+  }
+
   /* Illegal instructions are not expected! */
   if (is_illegal) {
-    fault_reraise(p_fault_pc, p_fault_addr, 1, 0, 0);
+    return 0;
   }
 
   /* Fail unless the faulting instruction is in the JIT or inturbo region. */
@@ -731,12 +647,12 @@ jit_handle_fault(uintptr_t* p_host_pc,
     /* Inturbo code. Continue. */
     is_inturbo = 1;
   } else {
-    fault_reraise(p_fault_pc, p_fault_addr, 0, is_write, is_exec);
+    return 0;
   }
 
   /* Fault in instruction fetch would be bad! */
   if (is_exec == 1) {
-    fault_reraise(p_fault_pc, p_fault_addr, 0, is_write, is_exec);
+    return 0;
   }
 
   if (!is_inturbo) {
@@ -750,7 +666,7 @@ jit_handle_fault(uintptr_t* p_host_pc,
   }
   /* Sanity check it is really a jit struct. */
   if (p_jit->p_compile_callback != jit_compile) {
-    fault_reraise(p_fault_pc, p_fault_addr, 0, is_write, is_exec);
+    return 0;
   }
 
   if (!is_inturbo) {
@@ -769,7 +685,7 @@ jit_handle_fault(uintptr_t* p_host_pc,
                             addr_6502,
                             p_fault_addr,
                             is_write)) {
-    fault_reraise(p_fault_pc, p_fault_addr, 0, is_write, is_exec);
+    return 0;
   }
 
   if (p_jit->log_fault) {
@@ -794,6 +710,7 @@ jit_handle_fault(uintptr_t* p_host_pc,
   p_jit->counter_num_faults++;
 
   *p_host_pc = new_pc;
+  return 1;
 }
 
 static void
@@ -884,7 +801,11 @@ jit_init(struct cpu_driver* p_cpu_driver) {
     inturbo_set_use_interp_for_opcode(p_inturbo, 0x40);
     cpu_driver_init(p_inturbo_driver);
   }
-  p_jit->p_inturbo = p_inturbo;
+  /* JIT code loads this straight into REG_CONTEXT, so store it with the
+   * register bias applied.
+   */
+  p_jit->p_inturbo =
+      (struct inturbo_struct*) ((uint8_t*) p_inturbo + K_CONTEXT_REG_OFFSET);
 
   p_jit->driver.abi.p_interp_callback = jit_enter_interp;
   p_jit->driver.abi.p_interp_object = p_jit;
@@ -917,9 +838,14 @@ jit_init(struct cpu_driver* p_cpu_driver) {
    */
   os_fault_register_handler(jit_handle_fault);
 
+  /* The no code and dynamic operand pointers are written to on every store
+   * invalidation. Keep them away from the start of the page: a store whose
+   * address matches a subsequent load in its low 12 bits blocks that load
+   * (4K aliasing), and zero page $00 - $07 are popular pointer locations.
+   */
   p_metadata = jit_metadata_create(p_jit_base,
-                                   p_no_code_mapping_addr,
-                                   ((uint8_t*) p_no_code_mapping_addr + 4),
+                                   ((uint8_t*) p_no_code_mapping_addr + 0xEF0),
+                                   ((uint8_t*) p_no_code_mapping_addr + 0xEF4),
                                    &p_jit->jit_ptrs[0]);
   p_jit->p_metadata = p_metadata;
   /* Set up the invalidation markers. jit_memory_range_invalidate() only

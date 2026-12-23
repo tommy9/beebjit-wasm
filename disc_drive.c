@@ -237,7 +237,8 @@ disc_drive_destroy(struct disc_drive_struct* p_drive) {
   for (i = 0; i < k_disc_max_discs_per_drive; ++i) {
     struct disc_struct* p_disc = p_drive->p_discs[i];
     if (p_disc != NULL) {
-      util_free(p_disc);
+      disc_flush_writes(p_disc);
+      disc_destroy(p_disc);
     }
   }
 
@@ -278,6 +279,27 @@ disc_drive_add_disc(struct disc_drive_struct* p_drive,
   p_drive->p_discs[discs_added] = p_disc;
   p_drive->discs_added++;
 }
+
+#ifdef BEEBJIT_WEB_API
+/* Embedding supports one mounted image per drive. Controller holds drive
+ * references, not disc pointers; a spinning drive is rejected by caller. */
+void disc_drive_web_replace(struct disc_drive_struct* p_drive,
+                            struct disc_struct* p_disc) {
+  assert(!disc_drive_is_spinning(p_drive));
+  for (uint32_t i = 0; i < p_drive->discs_added; ++i) {
+    if (p_drive->p_discs[i]) {
+      disc_flush_writes(p_drive->p_discs[i]);
+      disc_destroy(p_drive->p_discs[i]);
+      p_drive->p_discs[i] = NULL;
+    }
+  }
+  p_drive->disc_index = 0;
+  p_drive->discs_added = p_disc ? 1 : 0;
+  p_drive->p_discs[0] = p_disc;
+  p_drive->head_position = 0;
+  p_drive->pulse_position = 0;
+}
+#endif
 
 static double
 disc_drive_get_position_fraction(struct disc_drive_struct* p_drive) {
@@ -463,6 +485,11 @@ disc_drive_write_pulses(struct disc_drive_struct* p_drive, uint32_t pulses) {
     return;
   }
 
+#ifdef BEEBJIT_WEB_API
+  /* The byte-backed SSD contract has one side and 80 tracks. Writes to
+   * unrepresentable tracks must not grow/convert the image or assert. */
+  if (is_side_upper || track >= 80) return;
+#endif
   /* All drives I've seen have a write protect failsafe on the drive itself. */
   if (disc_drive_is_write_protect(p_drive)) {
     return;

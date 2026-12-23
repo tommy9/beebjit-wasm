@@ -51,17 +51,26 @@
 #include "os_fault_platform_web.c"
 #include "os_lock_posix.c"
 #include "os_poller_web.c"
+#ifdef BEEBJIT_WEB_API
+#include "os_sound_null.c"
+#else
 #include "os_sound_web.c"
+#endif
 #include "os_terminal_posix.c"
 #include "os_thread_posix.c"
 #include "os_time_web.c"
+#ifdef BEEBJIT_WEB_API
+#include "os_window_null.c"
+#else
 #include "os_window_web.c"
+#endif
 
 #elif defined(WIN32)
 
 #include "os_alloc_windows.c"
 #include "os_channel_windows.c"
 #include "os_fault_windows.c"
+#include "os_lock_windows.c"
 #include "os_poller_windows.c"
 #include "os_sound_windows.c"
 #include "os_terminal_windows.c"

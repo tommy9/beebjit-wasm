@@ -32,7 +32,6 @@ struct jit_compile_history {
   int32_t opcodes[k_opcode_history_length];
   uint8_t was_self_modified[k_opcode_history_length];
   uint32_t ring_buffer_index;
-  int32_t opcode;
 };
 
 enum {
@@ -43,8 +42,9 @@ enum {
   k_addr_flag_block_start = 1,
   k_addr_flag_block_continuation = 2,
   k_addr_flag_has_countdown = 4,
-  k_addr_flag_has_fixups = 8,
-  k_addr_flag_has_history = 16,
+  k_addr_flag_fixups_resolved = 8,
+  k_addr_flag_needs_extra_fixups = 16,
+  k_addr_flag_has_history = 32,
 };
 
 struct jit_compiler {
@@ -661,7 +661,7 @@ jit_compiler_get_opcode_details(struct jit_compiler* p_compiler,
     p_uop++;
     break;
   case k_sax:
-    /* Only send SLO along to the asm backend for the simple mode used by
+    /* Only send SAX along to the asm backend for the simple mode used by
      * Zalaga. This avoids the backend having to implement too much for a
      * non-critical opcode.
      */
@@ -681,7 +681,7 @@ jit_compiler_get_opcode_details(struct jit_compiler* p_compiler,
      * Zalaga. This avoids the backend having to implement too much for a
      * non-critical opcode.
      */
-    if ((opmode == k_abs) || (opmode == k_zpg)) {
+    if (opmode == k_zpg) {
       asm_make_uop0(p_uop, k_opcode_SLO);
       p_uop++;
     } else {
@@ -748,6 +748,7 @@ jit_compiler_get_opcode_details(struct jit_compiler* p_compiler,
     asm_make_uop1(p_uop, k_opcode_interp, addr_6502);
     p_uop++;
     p_details->ends_block = 1;
+    p_details->is_rewritten = 1;
 
     p_details->num_uops = (p_uop - &p_details->uops[0]);
     assert(p_details->num_uops <= k_max_uops_per_opcode);
@@ -759,6 +760,7 @@ jit_compiler_get_opcode_details(struct jit_compiler* p_compiler,
     asm_make_uop1(p_uop, k_opcode_inturbo, addr_6502);
     p_uop++;
     p_details->ends_block = 1;
+    p_details->is_rewritten = 1;
     p_details->max_cycles = 0;
 
     p_details->num_uops = (p_uop - &p_details->uops[0]);
@@ -835,9 +837,7 @@ jit_compiler_get_opcode_details(struct jit_compiler* p_compiler,
   }
 
   /* Accurate timings for page crossing cycles. */
-  if (p_compiler->option_accurate_timings &&
-      (opmem == k_opmem_read_flag) &&
-      could_page_cross) {
+  if (p_compiler->option_accurate_timings && (opmem == k_opmem_read_flag)) {
     /* NOTE: must do page crossing cycles fixup after the main uop, because it
      * may fault (e.g. for hardware register access) and then fixup. We're
      * only guaranteed that the JIT handled the uop if we get here.
@@ -845,11 +845,17 @@ jit_compiler_get_opcode_details(struct jit_compiler* p_compiler,
     switch (opmode) {
     case k_abx:
       asm_make_uop0(p_uop, k_opcode_check_page_crossing_x);
+      if (!could_page_cross) {
+        p_uop->is_eliminated = 1;
+      }
       p_uop++;
       break;
     case k_aby:
     case k_idy:
       asm_make_uop0(p_uop, k_opcode_check_page_crossing_y);
+      if (!could_page_cross) {
+        p_uop->is_eliminated = 1;
+      }
       p_uop++;
       break;
     default:
@@ -879,11 +885,14 @@ jit_compiler_add_history(struct jit_compiler* p_compiler,
   uint32_t ring_buffer_index;
   struct jit_compile_history* p_history = &p_compiler->history[addr_6502];
 
-  p_history->opcode = opcode_6502;
-
   if (!(p_compiler->addr_flags[addr_6502] & k_addr_flag_has_history)) {
+    uint32_t i;
     p_compiler->addr_flags[addr_6502] |= k_addr_flag_has_history;
-    p_history->ring_buffer_index = 0;
+    for (i = 0; i < k_opcode_history_length; ++i) {
+      p_history->opcodes[i] = -1;
+    }
+    /* Will increment to get to slot 0 below. */
+    p_history->ring_buffer_index = (k_opcode_history_length - 1);
   }
 
   ring_buffer_index = p_history->ring_buffer_index;
@@ -1039,6 +1048,28 @@ jit_compiler_try_make_dynamic_opcode(struct jit_compiler* p_compiler,
     }
     p_uop = jit_opcode_insert_uop(p_opcode, index);
     asm_make_uop1(p_uop, k_opcode_addr_check, addr);
+    /* Always have to check page crossings for abx and aby reads. We may have
+     * eliminated the check if the operand is $xx00.
+     */
+    if (opmode == k_abx) {
+      p_uop = jit_opcode_find_uop(p_opcode,
+                                  &index,
+                                  k_opcode_check_page_crossing_x);
+      if ((p_uop != NULL) && (p_uop->is_eliminated)) {
+        p_uop->is_eliminated = 0;
+        assert(p_opcode->max_cycles == 4);
+        p_opcode->max_cycles = 5;
+      }
+    } else if (opmode == k_aby) {
+      p_uop = jit_opcode_find_uop(p_opcode,
+                                  &index,
+                                  k_opcode_check_page_crossing_y);
+      if ((p_uop != NULL) && (p_uop->is_eliminated)) {
+        p_uop->is_eliminated = 0;
+        assert(p_opcode->max_cycles == 4);
+        p_opcode->max_cycles = 5;
+      }
+    }
     break;
   case k_zpg:
     if (optype == k_bit) {
@@ -1283,6 +1314,7 @@ jit_compiler_check_dynamics(struct jit_compiler* p_compiler) {
     asm_make_uop1(&p_details->uops[0], k_opcode_inturbo, addr_6502);
     p_details->num_uops = 1;
     p_details->ends_block = 1;
+    p_details->is_rewritten = 1;
     p_details->is_dynamic_opcode = 1;
     p_details->is_dynamic_operand = 1;
     /* The dyanmic opcode doesn't directly consume 6502 cycles itself -- the
@@ -1444,6 +1476,13 @@ jit_compiler_emit_uops(struct jit_compiler* p_compiler) {
          * compile trampoline.
          */
         addr_6502++;
+        if (addr_6502 == p_compiler->sub_instruction_addr_6502) {
+          /* The code spilled into the host block where the sub-instruction
+           * entry would go, so we can't do a sub-instruction. Hits rarely,
+           * e.g. BRK because it's a lot of host bytes.
+           */
+          p_compiler->sub_instruction_addr_6502 = -1;
+        }
         p_host_address_base =
             jit_metadata_get_host_block_address(p_compiler->p_metadata,
                                                 addr_6502);
@@ -1516,7 +1555,9 @@ jit_compiler_emit_uops(struct jit_compiler* p_compiler) {
     }
 
     /* Check the asm output fit in the appropriate amount of JIT space. */
-    assert((p_details->addr_6502 + p_details->num_bytes_6502) > addr_6502);
+    if ((p_details->addr_6502 + p_details->num_bytes_6502) <= addr_6502) {
+      util_bail("JIT output overran block space");
+    }
 
     if (opcode_len_asm > 0) {
       /* If there's any output, need at least the length of the
@@ -1579,8 +1620,9 @@ jit_compiler_update_metadata(struct jit_compiler* p_compiler) {
         p_compiler->addr_flags[addr_6502] &= ~k_addr_flag_block_continuation;
       }
 
-      p_compiler->addr_flags[addr_6502] &= ~k_addr_flag_has_fixups;
-      p_compiler->addr_flags[addr_6502] &= ~k_addr_flag_has_countdown;
+      p_compiler->addr_flags[addr_6502] &= ~(k_addr_flag_fixups_resolved |
+                                             k_addr_flag_needs_extra_fixups |
+                                             k_addr_flag_has_countdown);
 
       if (i != 0) {
         if (p_details->is_dynamic_operand) {
@@ -1598,21 +1640,40 @@ jit_compiler_update_metadata(struct jit_compiler* p_compiler) {
                                  p_details->self_modify_invalidated,
                                  ticks);
 
-        p_compiler->addr_flags[addr_6502] |= k_addr_flag_has_fixups;
+        p_compiler->addr_flags[addr_6502] |= k_addr_flag_fixups_resolved;
         if (p_details->cycles_run_start != -1) {
           p_compiler->addr_flags[addr_6502] |= k_addr_flag_has_countdown;
         } else {
           p_compiler->addr_flags[addr_6502] &= ~k_addr_flag_has_countdown;
         }
-        p_compiler->addr_cycles_fixup[addr_6502] = cycles;
         p_compiler->addr_countdown_adjustment_fixup[addr_6502] =
             p_details->countdown_adjustment;
+
+        p_compiler->addr_cycles_fixup[addr_6502] = cycles;
         p_compiler->addr_a_fixup[addr_6502] = p_details->reg_a;
+        if (p_details->reg_a != -1) {
+          p_compiler->addr_flags[addr_6502] |= k_addr_flag_needs_extra_fixups;
+        }
         p_compiler->addr_x_fixup[addr_6502] = p_details->reg_x;
+        if (p_details->reg_x != -1) {
+          p_compiler->addr_flags[addr_6502] |= k_addr_flag_needs_extra_fixups;
+        }
         p_compiler->addr_y_fixup[addr_6502] = p_details->reg_y;
+        if (p_details->reg_y != -1) {
+          p_compiler->addr_flags[addr_6502] |= k_addr_flag_needs_extra_fixups;
+        }
         p_compiler->addr_nz_fixup[addr_6502] = p_details->nz_flags_location;
+        if (p_details->nz_flags_location != -1) {
+          p_compiler->addr_flags[addr_6502] |= k_addr_flag_needs_extra_fixups;
+        }
         p_compiler->addr_c_fixup[addr_6502] = p_details->c_flag_location;
+        if (p_details->c_flag_location != 0) {
+          p_compiler->addr_flags[addr_6502] |= k_addr_flag_needs_extra_fixups;
+        }
         p_compiler->addr_v_fixup[addr_6502] = p_details->v_flag_location;
+        if (p_details->v_flag_location != 0) {
+          p_compiler->addr_flags[addr_6502] |= k_addr_flag_needs_extra_fixups;
+        }
       }
 
       addr_6502++;
@@ -1725,16 +1786,19 @@ jit_compiler_prepare_compile_block(struct jit_compiler* p_compiler,
 
 void
 jit_compiler_execute_compile_block(struct jit_compiler* p_compiler) {
-  int32_t sub_instruction_addr_6502 = p_compiler->sub_instruction_addr_6502;
+  int32_t sub_instruction_addr_6502;
 
   assert(p_compiler->opcode_details[0].addr_6502 != -1);
 
-  /* 7) Emit the uop stream to the output buffer. */
+  /* 7) Emit the uop stream to the output buffer.
+   * NOTE: may clear p_compiler->sub_instruction_addr_6502.
+   */
   jit_compiler_emit_uops(p_compiler);
 
   /* 8) Update compiler metadata. */
   jit_compiler_update_metadata(p_compiler);
 
+  sub_instruction_addr_6502 = p_compiler->sub_instruction_addr_6502;
   if (sub_instruction_addr_6502 != -1) {
     struct asm_uop tmp_uop;
     struct util_buffer* p_tmp_buf = p_compiler->p_tmp_buf;
@@ -1753,23 +1817,19 @@ jit_compiler_fixup_state(struct jit_compiler* p_compiler,
                          int64_t countdown,
                          uint64_t host_flags,
                          int is_invalidation) {
+  int32_t cycles_fixup;
+  int32_t nz_fixup;
+  int32_t v_fixup;
+  int32_t c_fixup;
+  int32_t a_fixup;
+  int32_t x_fixup;
+  int32_t y_fixup;
   uint16_t pc_6502 = p_state_6502->abi_state.reg_pc;
-  int32_t cycles_fixup = p_compiler->addr_cycles_fixup[pc_6502];
-  int32_t nz_fixup = p_compiler->addr_nz_fixup[pc_6502];
-  int32_t v_fixup = p_compiler->addr_v_fixup[pc_6502];
-  int32_t c_fixup = p_compiler->addr_c_fixup[pc_6502];
-  int32_t a_fixup = p_compiler->addr_a_fixup[pc_6502];
-  int32_t x_fixup = p_compiler->addr_x_fixup[pc_6502];
-  int32_t y_fixup = p_compiler->addr_y_fixup[pc_6502];
+  uint8_t addr_flags = p_compiler->addr_flags[pc_6502];
 
-  assert(p_compiler->addr_flags[pc_6502] & k_addr_flag_has_fixups);
-  /* cycles_fixup can be 0 in the case the opcode is bouncing to the
-   * interpreter -- an invalid opcode, for example.
-   */
-  assert(cycles_fixup >= 0);
+  assert(addr_flags & k_addr_flag_fixups_resolved);
 
-  if (is_invalidation &&
-      (p_compiler->addr_flags[pc_6502] & k_addr_flag_has_countdown)) {
+  if (is_invalidation && (addr_flags & k_addr_flag_has_countdown)) {
     /* We've invalidated a countdown. The countdown has not executed, so there
      * is nothing to fix up unless the countdown itself contained a post-branch
      * adjustment.
@@ -1784,7 +1844,29 @@ jit_compiler_fixup_state(struct jit_compiler* p_compiler,
     return countdown;
   }
 
+  /* Always do cycles fixup. The common case is we just bailed out of JIT due
+   * to a countdown check, so cycles need to be fixed up.
+   */
+  cycles_fixup = p_compiler->addr_cycles_fixup[pc_6502];
+  /* cycles_fixup can be 0 in the case the opcode is bouncing to the
+   * interpreter -- an invalid opcode, for example.
+   */
+  assert(cycles_fixup >= 0);
   countdown += cycles_fixup;
+
+  /* Nearly every entry needs only the cycles fixup; avoid the cache cold
+   * reads of the register / flag fixup tables.
+   */
+  if (!(addr_flags & k_addr_flag_needs_extra_fixups)) {
+    return countdown;
+  }
+
+  nz_fixup = p_compiler->addr_nz_fixup[pc_6502];
+  v_fixup = p_compiler->addr_v_fixup[pc_6502];
+  c_fixup = p_compiler->addr_c_fixup[pc_6502];
+  a_fixup = p_compiler->addr_a_fixup[pc_6502];
+  x_fixup = p_compiler->addr_x_fixup[pc_6502];
+  y_fixup = p_compiler->addr_y_fixup[pc_6502];
 
   if (a_fixup != -1) {
     state_6502_set_a(p_state_6502, a_fixup);
@@ -1974,5 +2056,5 @@ jit_compiler_testing_get_x_fixup(struct jit_compiler* p_compiler,
 int32_t
 jit_compiler_testing_has_fixups(struct jit_compiler* p_compiler,
                                 uint16_t addr) {
-  return !!(p_compiler->addr_flags[addr] & k_addr_flag_has_fixups);
+  return !!(p_compiler->addr_flags[addr] & k_addr_flag_fixups_resolved);
 }

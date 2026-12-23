@@ -2,15 +2,15 @@
 
 #include "util.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <windows.h>
+
 struct os_thread_struct {
   HANDLE handle;
   void* p_func;
   void* p_arg;
   void* p_ret;
-};
-
-struct os_lock_struct {
-  CRITICAL_SECTION cs;
 };
 
 DWORD WINAPI
@@ -66,27 +66,14 @@ os_thread_destroy(struct os_thread_struct* p_thread_struct) {
   return ret;
 }
 
-struct os_lock_struct*
-os_lock_create() {
-  struct os_lock_struct* p_lock = util_mallocz(sizeof(struct os_lock_struct));
-
-  InitializeCriticalSection(&p_lock->cs);
-
-  return p_lock;
-}
-
 void
-os_lock_destroy(struct os_lock_struct* p_lock) {
-  DeleteCriticalSection(&p_lock->cs);
-  util_free(p_lock);
-}
-
-void
-os_lock_lock(struct os_lock_struct* p_lock) {
-  EnterCriticalSection(&p_lock->cs);
-}
-
-void
-os_lock_unlock(struct os_lock_struct* p_lock) {
-  LeaveCriticalSection(&p_lock->cs);
+os_exit(int exit_code) {
+  /* Not exit(), which ends in ExitProcess(). That kills the other threads
+   * wherever they are and then runs DLL detach code, which deadlocks if it
+   * needs a lock one of those threads held, e.g. in the sound driver.
+   * TerminateProcess() skips DLL detach, and stdio flushing, so flush first.
+   */
+  (void) fflush(NULL);
+  (void) TerminateProcess(GetCurrentProcess(), (UINT) exit_code);
+  exit(exit_code);
 }

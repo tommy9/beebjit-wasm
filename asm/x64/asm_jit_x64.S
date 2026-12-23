@@ -27,20 +27,26 @@ ASM_SYM(asm_jit_enter_END):
 
 .globl ASM_SYM(asm_jit_compile_trampoline)
 ASM_SYM(asm_jit_compile_trampoline):
-  # At this point: stack is aligned to 8 bytes.
-  # This is because the JIT engine gets here via call [rdi].
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+  # The JIT engine gets here from the SIGTRAP handler (jit_handle_fault), after
+  # JIT code executed an int3 compile marker. The handler redirects the host
+  # pc here and puts the address of the int3 in REG_SCRATCH2. RFLAGS and the
+  # stack are exactly as the JIT code left them: stack aligned to 16 bytes.
+  # Stash the marker address; this also takes us to 8 byte stack alignment,
+  # as if we'd arrived via a call.
+  push REG_SCRATCH2
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
   # Trashes REG_SCRATCH1, REG_SCRATCH3
   # Preserves RFLAGS
   call ASM_SYM(asm_save_AXYS_PC_flags)
 
+  # Save REG_CONTEXT in REG_6502_A_64 (not a parameter register in either
+  # calling convention) because param1 is REG_CONTEXT in the AMD64 one.
+  mov REG_6502_A_64, REG_CONTEXT
   # param1: context object.
-  mov REG_PARAM1, REG_CONTEXT
-  # param2: x64 rip that called here.
+  lea REG_PARAM1, [REG_6502_A_64 - K_CONTEXT_REG_OFFSET]
+  # param2: host address of the int3 compile marker that was hit.
   mov REG_PARAM2, [rsp]
-  # The actual instruction address of interest is the call itself, so
-  # subtract two to get that.
-  lea REG_PARAM2_32, [REG_PARAM2 - 2]
   # param3: countdown
   mov REG_PARAM3, REG_COUNTDOWN
   # param4: Intel rflags
@@ -51,16 +57,20 @@ ASM_SYM(asm_jit_compile_trampoline):
 
   # One push prior to the call.
   # That takes us back to 16 bytes stack alignment.
-  push REG_CONTEXT
+  # REG_6502_A_64 holds the (biased) REG_CONTEXT value; param1 may have
+  # overwritten REG_CONTEXT itself.
+  push REG_6502_A_64
   # Win x64 shadow space convention.
   sub rsp, 32
-  call [REG_CONTEXT + K_JIT_CONTEXT_OFFSET_JIT_CALLBACK]
+  call [REG_6502_A_64 - K_CONTEXT_REG_OFFSET + \
+        K_JIT_CONTEXT_OFFSET_JIT_CALLBACK]
   add rsp, 32
   pop REG_CONTEXT
 
   mov REG_COUNTDOWN, REG_RETURN
 
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
   call ASM_SYM(asm_restore_AXYS_PC_flags)
 
   lahf
@@ -68,7 +78,7 @@ ASM_SYM(asm_jit_compile_trampoline):
   sahf
   lea REG_6502_PC, [REG_6502_PC + K_JIT_ADDR]
 
-  # We're jumping out of a call so pop the return address.
+  # Discard the stashed marker address.
   pop REG_SCRATCH2
 
   jmp REG_6502_PC
@@ -78,7 +88,8 @@ ASM_SYM(asm_jit_compile_trampoline):
 ASM_SYM(asm_jit_interp):
   # At this point: stack is aligned to 16 bytes.
   # This is because the JIT engine gets here via jmp.
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
   # Trashes REG_SCRATCH1, REG_SCRATCH3
   # Preserves RFLAGS
   call ASM_SYM(asm_save_AXYS_PC_flags)
@@ -93,7 +104,8 @@ ASM_SYM(asm_jit_interp):
   push REG_CONTEXT
   push REG_CONTEXT
   # param1 is interp object.
-  mov REG_PARAM1, [REG_CONTEXT + K_CONTEXT_OFFSET_INTERP_OBJECT]
+  mov REG_PARAM1, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                   K_CONTEXT_OFFSET_INTERP_OBJECT]
   # param2 is stack storage for 2x int64 return values.
   lea REG_PARAM2, [rsp - 16]
   # param3 is current countdown value.
@@ -106,7 +118,7 @@ ASM_SYM(asm_jit_interp):
 
   # Return value space and Win x64 shadow space convention.
   sub rsp, 16 + 32
-  call [REG_6502_A_64 + K_CONTEXT_OFFSET_INTERP_CALLBACK]
+  call [REG_6502_A_64 - K_CONTEXT_REG_OFFSET + K_CONTEXT_OFFSET_INTERP_CALLBACK]
   add rsp, 16 + 32
   mov REG_COUNTDOWN, [rsp - 16]
   mov REG_RETURN, [rsp - 8]
@@ -118,7 +130,8 @@ ASM_SYM(asm_jit_interp):
   ret
 
 not_exiting:
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
   call ASM_SYM(asm_restore_AXYS_PC_flags)
 
   lahf
@@ -323,7 +336,9 @@ ASM_SYM(asm_jit_inturbo_call):
   # Keeps stack alignment to 16 after the call.
   push REG_CONTEXT
   # Swith REG_CONTEXT to inturbo one.
-  mov REG_CONTEXT, [REG_CONTEXT + K_JIT_CONTEXT_OFFSET_INTURBO]
+  # The stored pointer already carries the REG_CONTEXT bias.
+  mov REG_CONTEXT, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                    K_JIT_CONTEXT_OFFSET_INTURBO]
   call REG_SCRATCH1
 
   pop REG_CONTEXT
@@ -483,7 +498,8 @@ ASM_SYM(asm_jit_check_page_crossing_y_END):
 .globl ASM_SYM(asm_jit_CHECK_PENDING_IRQ_END)
 ASM_SYM(asm_jit_CHECK_PENDING_IRQ):
   # TODO: could use a register for IRQ_FIRE, if CLI / PLP is common?
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
   mov REG_SCRATCH2_32, [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_IRQ_FIRE]
   lea REG_SCRATCH2_32, [REG_SCRATCH2 - 1]
   bt REG_SCRATCH2_32, 31
@@ -499,7 +515,8 @@ ASM_SYM(asm_jit_CHECK_PENDING_IRQ_END):
 .globl ASM_SYM(asm_jit_check_pending_irq_plp_branch)
 .globl ASM_SYM(asm_jit_check_pending_irq_plp_branch_END)
 ASM_SYM(asm_jit_check_pending_irq_plp_check):
-  mov REG_SCRATCH2, [REG_CONTEXT + K_CONTEXT_OFFSET_STATE_6502]
+  mov REG_SCRATCH2, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
+                     K_CONTEXT_OFFSET_STATE_6502]
   mov REG_SCRATCH2_32, [REG_SCRATCH2 + K_STATE_6502_OFFSET_REG_IRQ_FIRE]
   test REG_SCRATCH2_32, REG_SCRATCH2_32
   setne REG_SCRATCH2_8
@@ -521,10 +538,13 @@ ASM_SYM(asm_jit_check_pending_irq_plp_branch_END):
 ASM_SYM(asm_jit_collapse_loop):
   lahf
   mov REG_SCRATCH2_32, REG_6502_A_32
-  xor REG_SCRATCH1_32, REG_SCRATCH1_32
+  # div uses rdx:rax, and rdx is REG_6502_Y.
+  mov REG_SCRATCH1_32, REG_6502_Y_32
+  xor edx, edx
   mov REG_6502_A_64, REG_COUNTDOWN
   div REG_6502_PC
-  mov REG_COUNTDOWN, REG_SCRATCH1
+  mov REG_COUNTDOWN, rdx
+  mov REG_6502_Y_32, REG_SCRATCH1_32
   mov REG_6502_A_32, REG_SCRATCH2_32
   sahf
   movzx REG_6502_A_32, REG_6502_A
@@ -694,15 +714,6 @@ ASM_SYM(asm_jit_load_PC_END):
   ret
 
 
-.globl ASM_SYM(asm_jit_mode_ABX_to_temp_addr)
-.globl ASM_SYM(asm_jit_mode_ABX_to_temp_addr_END)
-ASM_SYM(asm_jit_mode_ABX_to_temp_addr):
-  lea REG_SCRATCH2_32, [REG_6502_X_64 + 0x7fffffff]
-
-ASM_SYM(asm_jit_mode_ABX_to_temp_addr_END):
-  ret
-
-
 .globl ASM_SYM(asm_jit_mode_abx_and_load)
 .globl ASM_SYM(asm_jit_mode_abx_and_load_END)
 ASM_SYM(asm_jit_mode_abx_and_load):
@@ -718,15 +729,6 @@ ASM_SYM(asm_jit_mode_abx_store):
   mov [REG_6502_X_64 + 0x7fffffff], REG_SCRATCH2_8
 
 ASM_SYM(asm_jit_mode_abx_store_END):
-  ret
-
-
-.globl ASM_SYM(asm_jit_mode_ABY_to_temp_addr)
-.globl ASM_SYM(asm_jit_mode_ABY_to_temp_addr_END)
-ASM_SYM(asm_jit_mode_ABY_to_temp_addr):
-  lea REG_SCRATCH2_32, [REG_6502_Y_64 + 0x7fffffff]
-
-ASM_SYM(asm_jit_mode_ABY_to_temp_addr_END):
   ret
 
 
@@ -785,9 +787,11 @@ ASM_SYM(asm_jit_addr_add_y_END):
 
 
 .globl ASM_SYM(asm_jit_addr_load_16bit_wrap)
+.globl ASM_SYM(asm_jit_addr_load_16bit_wrap_lea_patch)
 .globl ASM_SYM(asm_jit_addr_load_16bit_wrap_END)
 ASM_SYM(asm_jit_addr_load_16bit_wrap):
-  lea REG_SCRATCH2_32, [REG_ADDR + 1]
+  lea REG_SCRATCH2_32, [REG_6502_X_64 + 0x7f]
+ASM_SYM(asm_jit_addr_load_16bit_wrap_lea_patch):
   movzx REG_SCRATCH2_32, REG_SCRATCH2_8
   mov REG_ADDR_8, [REG_ADDR + REG_MEM - REG_MEM_OFFSET]
   mov REG_ADDR_8_HI, [REG_SCRATCH2 + REG_MEM - REG_MEM_OFFSET]
@@ -800,7 +804,7 @@ ASM_SYM(asm_jit_addr_load_16bit_wrap_END):
 .globl ASM_SYM(asm_jit_MODE_ZPX_lea_patch)
 .globl ASM_SYM(asm_jit_MODE_ZPX_END)
 ASM_SYM(asm_jit_MODE_ZPX):
-  lea REG_ADDR_32, [REG_6502_X_64 + 0x7fffffff]
+  lea REG_ADDR_32, [REG_6502_X_64 + 0x7f]
 ASM_SYM(asm_jit_MODE_ZPX_lea_patch):
   movzx REG_ADDR_32, REG_ADDR_8
 
@@ -808,39 +812,15 @@ ASM_SYM(asm_jit_MODE_ZPX_END):
   ret
 
 
-.globl ASM_SYM(asm_jit_MODE_ZPX_8bit)
-.globl ASM_SYM(asm_jit_MODE_ZPX_8bit_lea_patch)
-.globl ASM_SYM(asm_jit_MODE_ZPX_8bit_END)
-ASM_SYM(asm_jit_MODE_ZPX_8bit):
-  lea REG_ADDR_32, [REG_6502_X_64 + 0x7f]
-ASM_SYM(asm_jit_MODE_ZPX_8bit_lea_patch):
-  movzx REG_ADDR_32, REG_ADDR_8
-
-ASM_SYM(asm_jit_MODE_ZPX_8bit_END):
-  ret
-
-
 .globl ASM_SYM(asm_jit_MODE_ZPY)
 .globl ASM_SYM(asm_jit_MODE_ZPY_lea_patch)
 .globl ASM_SYM(asm_jit_MODE_ZPY_END)
 ASM_SYM(asm_jit_MODE_ZPY):
-  lea REG_ADDR_32, [REG_6502_Y_64 + 0x7fffffff]
+  lea REG_ADDR_32, [REG_6502_Y_64 + 0x7f]
 ASM_SYM(asm_jit_MODE_ZPY_lea_patch):
   movzx REG_ADDR_32, REG_ADDR_8
 
 ASM_SYM(asm_jit_MODE_ZPY_END):
-  ret
-
-
-.globl ASM_SYM(asm_jit_MODE_ZPY_8bit)
-.globl ASM_SYM(asm_jit_MODE_ZPY_8bit_lea_patch)
-.globl ASM_SYM(asm_jit_MODE_ZPY_8bit_END)
-ASM_SYM(asm_jit_MODE_ZPY_8bit):
-  lea REG_ADDR_32, [REG_6502_Y_64 + 0x7f]
-ASM_SYM(asm_jit_MODE_ZPY_8bit_lea_patch):
-  movzx REG_ADDR_32, REG_ADDR_8
-
-ASM_SYM(asm_jit_MODE_ZPY_8bit_END):
   ret
 
 
@@ -877,8 +857,11 @@ ASM_SYM(asm_jit_PUSH_16):
   # Seems to be faster without movzx, as per other similar cases, which is
   # strange.
   mov REG_SCRATCH3_8, [REG_6502_S_64 + K_BBC_MEM_OFFSET_TO_READ_FULL - 0x102]
-  mov WORD PTR [REG_6502_S_64 - 1], 0xffff
+  # A 16-bit immediate store (66 prefix + imm16) is a length changing prefix
+  # and stalls the legacy decoder ~3 cycles. Go via a 32-bit immediate.
+  mov REG_SCRATCH3_32, 0x7fffffff
 ASM_SYM(asm_jit_PUSH_16_word_patch):
+  mov WORD PTR [REG_6502_S_64 - 1], REG_SCRATCH3_16
   lea REG_6502_S_32, [REG_6502_S_64 - 2]
 
 ASM_SYM(asm_jit_PUSH_16_END):
@@ -897,7 +880,7 @@ ASM_SYM(asm_jit_raw_call_END):
 .globl ASM_SYM(asm_jit_restore_regs_END)
 ASM_SYM(asm_jit_restore_regs):
   pop rax
-  pop rcx
+  pop rdx
   pop r8
   pop rdi
   sahf
@@ -948,7 +931,7 @@ ASM_SYM(asm_jit_save_regs):
   lahf
   push rdi
   push r8
-  push rcx
+  push rdx
   push rax
 
 ASM_SYM(asm_jit_save_regs_END):
@@ -1003,7 +986,11 @@ ASM_SYM(asm_jit_set_param2_from_ID_F_END):
 .globl ASM_SYM(asm_jit_set_param3_from_value)
 .globl ASM_SYM(asm_jit_set_param3_from_value_END)
 ASM_SYM(asm_jit_set_param3_from_value):
-  mov REG_PARAM3_32, REG_SCRATCH2_32
+  # The value is a uint8_t parameter. The bits above it must be zero: clang
+  # relies on callers zero extending narrow parameters to 32 bits, and the
+  # value may have come from a register with junk above the 6502 byte (AH, set
+  # by lahf / sahf sequences, sits above A in eax).
+  movzx REG_PARAM3_32, REG_SCRATCH2_8
 
 ASM_SYM(asm_jit_set_param3_from_value_END):
   ret
@@ -1077,7 +1064,9 @@ ASM_SYM(asm_jit_sync_even_cycle_END):
 .globl ASM_SYM(asm_jit_write_inv_commit)
 .globl ASM_SYM(asm_jit_write_inv_commit_END)
 ASM_SYM(asm_jit_write_inv_commit):
-  mov WORD PTR [REG_SCRATCH2], 0x17ff
+  # The compile marker is a single int3 (0xcc); hitting it raises SIGTRAP,
+  # which jit_handle_fault turns into a call to asm_jit_compile_trampoline.
+  mov BYTE PTR [REG_SCRATCH2], 0xcc
 
 ASM_SYM(asm_jit_write_inv_commit_END):
   ret
@@ -1086,22 +1075,11 @@ ASM_SYM(asm_jit_write_inv_commit_END):
 .globl ASM_SYM(asm_jit_write_inv)
 .globl ASM_SYM(asm_jit_write_inv_END)
 ASM_SYM(asm_jit_write_inv):
-  mov REG_SCRATCH2_32, [REG_CONTEXT + \
+  mov REG_SCRATCH2_32, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
                         K_JIT_CONTEXT_OFFSET_JIT_PTRS + \
                         REG_ADDR * 4]
 
 ASM_SYM(asm_jit_write_inv_END):
-  ret
-
-
-.globl ASM_SYM(asm_jit_write_inv_from_temp_addr)
-.globl ASM_SYM(asm_jit_write_inv_from_temp_addr_END)
-ASM_SYM(asm_jit_write_inv_from_temp_addr):
-  mov REG_SCRATCH2_32, [REG_CONTEXT + \
-                        K_JIT_CONTEXT_OFFSET_JIT_PTRS + \
-                        REG_SCRATCH2 * 4]
-
-ASM_SYM(asm_jit_write_inv_from_temp_addr_END):
   ret
 
 
@@ -1114,11 +1092,29 @@ ASM_SYM(asm_jit_write_inv_ABS_END):
   ret
 
 
+.globl ASM_SYM(asm_jit_write_inv_ABX)
+.globl ASM_SYM(asm_jit_write_inv_ABX_END)
+ASM_SYM(asm_jit_write_inv_ABX):
+  mov REG_SCRATCH2_32, [REG_CONTEXT + REG_6502_X_64 * 4 + 0x7fffffff]
+
+ASM_SYM(asm_jit_write_inv_ABX_END):
+  ret
+
+
+.globl ASM_SYM(asm_jit_write_inv_ABY)
+.globl ASM_SYM(asm_jit_write_inv_ABY_END)
+ASM_SYM(asm_jit_write_inv_ABY):
+  mov REG_SCRATCH2_32, [REG_CONTEXT + REG_6502_Y_64 * 4 + 0x7fffffff]
+
+ASM_SYM(asm_jit_write_inv_ABY_END):
+  ret
+
+
 .globl ASM_SYM(asm_jit_write_inv_IDY)
 .globl ASM_SYM(asm_jit_write_inv_IDY_END)
 ASM_SYM(asm_jit_write_inv_IDY):
   lea REG_SCRATCH2_32, [REG_ADDR + REG_6502_Y_64]
-  mov REG_SCRATCH2_32, [REG_CONTEXT + \
+  mov REG_SCRATCH2_32, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
                         K_JIT_CONTEXT_OFFSET_JIT_PTRS + \
                         REG_SCRATCH2 * 4]
 
@@ -1129,10 +1125,19 @@ ASM_SYM(asm_jit_write_inv_IDY_END):
 .globl ASM_SYM(asm_jit_write_inv_IDY_n)
 .globl ASM_SYM(asm_jit_write_inv_IDY_n_END)
 ASM_SYM(asm_jit_write_inv_IDY_n):
-  # The contant encodes both K_JIT_CONTEXT_OFFSET_JIT_PTRS and the "n".
-  mov REG_SCRATCH2_32, [REG_CONTEXT + 0x7fffffff + REG_ADDR * 4]
+  # The constant is the "n" * 4; the table is at displacement 0.
+  mov REG_SCRATCH2_32, [REG_CONTEXT + REG_ADDR * 4 + 0x7f]
 
 ASM_SYM(asm_jit_write_inv_IDY_n_END):
+  ret
+
+
+.globl ASM_SYM(asm_jit_write_inv_IDY_n_32)
+.globl ASM_SYM(asm_jit_write_inv_IDY_n_32_END)
+ASM_SYM(asm_jit_write_inv_IDY_n_32):
+  mov REG_SCRATCH2_32, [REG_CONTEXT + REG_ADDR * 4 + 0x7fffffff]
+
+ASM_SYM(asm_jit_write_inv_IDY_n_32_END):
   ret
 
 
@@ -1140,7 +1145,7 @@ ASM_SYM(asm_jit_write_inv_IDY_n_END):
 .globl ASM_SYM(asm_jit_write_inv_IDY_X_END)
 ASM_SYM(asm_jit_write_inv_IDY_X):
   lea REG_SCRATCH2_32, [REG_ADDR + REG_6502_X_64]
-  mov REG_SCRATCH2_32, [REG_CONTEXT + \
+  mov REG_SCRATCH2_32, [REG_CONTEXT - K_CONTEXT_REG_OFFSET + \
                         K_JIT_CONTEXT_OFFSET_JIT_PTRS + \
                         REG_SCRATCH2 * 4]
 
@@ -1441,6 +1446,15 @@ ASM_SYM(asm_jit_ASL_ABS):
   shl BYTE PTR [REG_MEM + 0x7fffffff], 1
 
 ASM_SYM(asm_jit_ASL_ABS_END):
+  ret
+
+
+.globl ASM_SYM(asm_jit_ASL_ABX)
+.globl ASM_SYM(asm_jit_ASL_ABX_END)
+ASM_SYM(asm_jit_ASL_ABX):
+  shl BYTE PTR [REG_6502_X_64 + 0x7fffffff], 1
+
+ASM_SYM(asm_jit_ASL_ABX_END):
   ret
 
 
@@ -1829,6 +1843,24 @@ ASM_SYM(asm_jit_DEC_ABS_END):
   ret
 
 
+.globl ASM_SYM(asm_jit_DEC_ABX)
+.globl ASM_SYM(asm_jit_DEC_ABX_END)
+ASM_SYM(asm_jit_DEC_ABX):
+  dec BYTE PTR [REG_6502_X_64 + 0x7fffffff]
+
+ASM_SYM(asm_jit_DEC_ABX_END):
+  ret
+
+
+.globl ASM_SYM(asm_jit_DEC_addr_zpx)
+.globl ASM_SYM(asm_jit_DEC_addr_zpx_END)
+ASM_SYM(asm_jit_DEC_addr_zpx):
+  dec BYTE PTR [REG_ADDR + K_BBC_MEM_READ_IND_ADDR]
+
+ASM_SYM(asm_jit_DEC_addr_zpx_END):
+  ret
+
+
 .globl ASM_SYM(asm_jit_DEC_value)
 .globl ASM_SYM(asm_jit_DEC_value_END)
 ASM_SYM(asm_jit_DEC_value):
@@ -1859,7 +1891,7 @@ ASM_SYM(asm_jit_DEX_n_END):
 .globl ASM_SYM(asm_jit_DEY_n)
 .globl ASM_SYM(asm_jit_DEY_n_END)
 ASM_SYM(asm_jit_DEY_n):
-  sub cl, 1
+  sub REG_6502_Y, 1
 
 ASM_SYM(asm_jit_DEY_n_END):
   ret
@@ -1964,11 +1996,18 @@ ASM_SYM(asm_jit_INC_ABS_END):
   ret
 
 
+.globl ASM_SYM(asm_jit_INC_ABX)
+.globl ASM_SYM(asm_jit_INC_ABX_END)
+ASM_SYM(asm_jit_INC_ABX):
+  inc BYTE PTR [REG_6502_X_64 + 0x7fffffff]
+
+ASM_SYM(asm_jit_INC_ABX_END):
+  ret
+
+
 .globl ASM_SYM(asm_jit_INC_addr_zpx)
 .globl ASM_SYM(asm_jit_INC_addr_zpx_END)
 ASM_SYM(asm_jit_INC_addr_zpx):
-  # NOTE: only used for mode zpx so it's safe to assume RAM.
-  # TODO: shorter encoding with REG_MEM?
   inc BYTE PTR [REG_ADDR + K_BBC_MEM_READ_IND_ADDR]
 
 ASM_SYM(asm_jit_INC_addr_zpx_END):
@@ -2005,7 +2044,7 @@ ASM_SYM(asm_jit_INX_n_END):
 .globl ASM_SYM(asm_jit_INY_n)
 .globl ASM_SYM(asm_jit_INY_n_END)
 ASM_SYM(asm_jit_INY_n):
-  add cl, 1
+  add REG_6502_Y, 1
 
 ASM_SYM(asm_jit_INY_n_END):
   ret
@@ -2291,6 +2330,15 @@ ASM_SYM(asm_jit_LSR_ABS_END):
   ret
 
 
+.globl ASM_SYM(asm_jit_LSR_ABX)
+.globl ASM_SYM(asm_jit_LSR_ABX_END)
+ASM_SYM(asm_jit_LSR_ABX):
+  shr BYTE PTR [REG_6502_X_64 + 0x7fffffff], 1
+
+ASM_SYM(asm_jit_LSR_ABX_END):
+  ret
+
+
 .globl ASM_SYM(asm_jit_LSR_ACC)
 .globl ASM_SYM(asm_jit_LSR_ACC_END)
 ASM_SYM(asm_jit_LSR_ACC):
@@ -2429,25 +2477,19 @@ ASM_SYM(asm_jit_ROL_ABS_END):
 .globl ASM_SYM(asm_jit_ROL_ACC)
 .globl ASM_SYM(asm_jit_ROL_ACC_END)
 ASM_SYM(asm_jit_ROL_ACC):
-  rcl REG_6502_A, 1
+  # Equivalent to rcl REG6502_A, 1 but with the benefit of lower latency, and it
+  # sets NZ flags without the need for a separate test instruction.
+  adc REG_6502_A, REG_6502_A
 
 ASM_SYM(asm_jit_ROL_ACC_END):
-  ret
-
-
-.globl ASM_SYM(asm_jit_ROL_ACC_n)
-.globl ASM_SYM(asm_jit_ROL_ACC_n_END)
-ASM_SYM(asm_jit_ROL_ACC_n):
-  rcl REG_6502_A, 2
-
-ASM_SYM(asm_jit_ROL_ACC_n_END):
   ret
 
 
 .globl ASM_SYM(asm_jit_ROL_value)
 .globl ASM_SYM(asm_jit_ROL_value_END)
 ASM_SYM(asm_jit_ROL_value):
-  rcl REG_SCRATCH2_8, 1
+  # adc instead of rcl, which sets NZ flags too.
+  adc REG_SCRATCH2_8, REG_SCRATCH2_8
 
 ASM_SYM(asm_jit_ROL_value_END):
   ret
@@ -2477,15 +2519,6 @@ ASM_SYM(asm_jit_ROR_ACC):
   rcr REG_6502_A, 1
 
 ASM_SYM(asm_jit_ROR_ACC_END):
-  ret
-
-
-.globl ASM_SYM(asm_jit_ROR_ACC_n)
-.globl ASM_SYM(asm_jit_ROR_ACC_n_END)
-ASM_SYM(asm_jit_ROR_ACC_n):
-  rcr REG_6502_A, 2
-
-ASM_SYM(asm_jit_ROR_ACC_n_END):
   ret
 
 
@@ -2681,6 +2714,15 @@ ASM_SYM(asm_jit_STA_addr):
   mov [REG_ADDR + K_BBC_MEM_WRITE_IND_ADDR], REG_6502_A
 
 ASM_SYM(asm_jit_STA_addr_END):
+  ret
+
+
+.globl ASM_SYM(asm_jit_STA_addr_zpx)
+.globl ASM_SYM(asm_jit_STA_addr_zpx_END)
+ASM_SYM(asm_jit_STA_addr_zpx):
+  mov [REG_ADDR + K_BBC_MEM_READ_IND_ADDR], REG_6502_A
+
+ASM_SYM(asm_jit_STA_addr_zpx_END):
   ret
 
 

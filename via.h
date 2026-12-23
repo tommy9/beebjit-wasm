@@ -39,6 +39,7 @@ void via_set_PCR_changed_callback(struct via_struct* p_via,
                                       (void* p, uint8_t val),
                                   void* p_PCR_changed_object);
 
+void via_set_t1_wall_clock(struct via_struct* p_via, int wall_clock);
 void via_apply_wall_time_delta(struct via_struct* p_via, uint64_t delta);
 
 uint8_t via_read(struct via_struct* p_via, uint8_t reg);

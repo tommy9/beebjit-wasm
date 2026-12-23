@@ -30,14 +30,27 @@ struct video_struct* video_create(uint8_t* p_mem,
 void video_destroy(struct video_struct* p_video);
 
 void video_set_nula(struct video_struct* p_video, int is_nula);
+void video_set_headless(struct video_struct* p_video, int is_headless);
+int video_is_headless(struct video_struct* p_video);
+#ifdef BEEBJIT_WEB_API
+void video_web_enable(struct video_struct* p_video, int enabled);
+void video_web_set_fast(struct video_struct* p_video, int fast);
+void video_web_advance_clock(struct video_struct* p_video, uint32_t us);
+uint32_t video_web_screen_wrap(struct video_struct* p_video);
+int video_web_screen_read(struct video_struct* p_video, uint8_t* out, uint32_t capacity);
+#endif
+void video_set_framestop_callback(struct video_struct* p_video,
+                                  void (*p_framestop_callback)(void* p),
+                                  void* p_framestop_object);
 
 void video_advance_for_memory_sync(void* p);
 void video_advance_crtc_timing(struct video_struct* p_video);
 void video_force_paint(struct video_struct* p_video, int do_clear_after_paint);
 
 void video_IC32_updated(struct video_struct* p_video, uint8_t IC32);
-void video_shadow_mode_updated(struct video_struct* p_video,
-                               int is_shadow_displayed);
+void video_mem_mode_updated(struct video_struct* p_video,
+                            uint8_t romsel,
+                            uint8_t acccon);
 
 void video_power_on_reset(struct video_struct* p_video);
 

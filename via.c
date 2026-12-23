@@ -39,22 +39,9 @@ enum {
 };
 
 struct via_struct {
-  int id;
-  int externally_clocked;
-  struct bbc_struct* p_bbc;
-  struct timing_struct* p_timing;
-  uint32_t t1_timer_id;
-  uint32_t t2_timer_id;
-  uint64_t t1_last_fire_cycles;
-  uint64_t t2_last_fire_cycles;
-
-  void (*p_CA2_changed_callback)(void* p, int level, int output);
-  void* p_CA2_changed_object;
-  void (*p_CB2_changed_callback)(void* p, int level, int output);
-  void* p_CB2_changed_object;
-  void (*p_PCR_changed_callback)(void* p, uint8_t val);
-  void* p_PCR_changed_object;
-
+  /* Core 6522 state goes first, because field offsets are sometimes referenced
+   * in the JIT.
+   */
   uint8_t IRA;
   uint8_t IRB;
   uint8_t ORB;
@@ -77,6 +64,26 @@ struct via_struct {
   int CB2;
   uint8_t bus_value_a;
   uint8_t IRA_cached;
+  int32_t shift_counter;
+
+  void (*p_CA2_changed_callback)(void* p, int level, int output);
+  void* p_CA2_changed_object;
+  void (*p_CB2_changed_callback)(void* p, int level, int output);
+  void* p_CB2_changed_object;
+  void (*p_PCR_changed_callback)(void* p, uint8_t val);
+  void* p_PCR_changed_object;
+
+  int id;
+  int externally_clocked;
+  int t1_wall_clock;
+  struct bbc_struct* p_bbc;
+  struct timing_struct* p_timing;
+  uint32_t t1_timer_id;
+  uint32_t t2_timer_id;
+  uint32_t shift_timer_id;
+  uint64_t t1_last_fire_cycles;
+  uint64_t t2_last_fire_cycles;
+  uint64_t t2_shift_last_fire_cycles;
 };
 
 static void
@@ -130,6 +137,25 @@ via_clear_interrupt(struct via_struct* p_via, uint8_t val) {
   via_set_IFR(p_via, (p_via->IFR & ~val));
 }
 
+static int
+via_t1_just_fired(struct via_struct* p_via) {
+  return (timing_get_total_timer_ticks(p_via->p_timing) ==
+          p_via->t1_last_fire_cycles);
+}
+
+static int
+via_t2_just_fired(struct via_struct* p_via) {
+  return (timing_get_total_timer_ticks(p_via->p_timing) ==
+          p_via->t2_last_fire_cycles);
+}
+
+static int
+via_t2_shift_just_fired(struct via_struct* p_via) {
+  return (timing_get_total_timer_ticks(p_via->p_timing) ==
+          p_via->t2_shift_last_fire_cycles);
+}
+
+
 static void
 via_set_t1c_raw(struct via_struct* p_via, int32_t val) {
   uint32_t id = p_via->t1_timer_id;
@@ -141,8 +167,13 @@ via_set_t1c_raw(struct via_struct* p_via, int32_t val) {
 }
 
 static void
-via_set_t1c(struct via_struct* p_via, int32_t val) {
-  via_set_t1c_raw(p_via, (val << 1));
+via_set_t1c(struct via_struct* p_via, uint16_t val, int is_for_next_tick) {
+  int32_t raw_val = val;
+  if (is_for_next_tick) {
+    raw_val++;
+  }
+  raw_val <<= 1;
+  via_set_t1c_raw(p_via, raw_val);
 }
 
 static int32_t
@@ -169,11 +200,18 @@ via_get_t1c_raw(struct via_struct* p_via) {
   return val;
 }
 
-static int32_t
+static uint16_t
 via_get_t1c(struct via_struct* p_via) {
   int32_t val = via_get_t1c_raw(p_via);
   /* TODO: add assert invariant that accesses are always done VIA mid cycle? */
   val >>= 1;
+  if (via_t1_just_fired(p_via)) {
+    /* If the timer is firing, return 0xFFFF. Need to force this because the raw
+     * timer value is set to the relatch value plus one which must not be
+     * exposed.
+     */
+    val = 0xFFFF;
+  }
   return val;
 }
 
@@ -188,8 +226,13 @@ via_set_t2c_raw(struct via_struct* p_via, int32_t val) {
 }
 
 static void
-via_set_t2c(struct via_struct* p_via, int32_t val) {
-  via_set_t2c_raw(p_via, (val << 1));
+via_set_t2c(struct via_struct* p_via, uint16_t val, int is_for_next_tick) {
+  int32_t raw_val = val;
+  if (is_for_next_tick) {
+    raw_val++;
+  }
+  raw_val <<= 1;
+  via_set_t2c_raw(p_via, raw_val);
 }
 
 static int32_t
@@ -216,10 +259,21 @@ via_get_t2c_raw(struct via_struct* p_via) {
   return val;
 }
 
-static int32_t
+static uint16_t
 via_get_t2c(struct via_struct* p_via) {
+  struct timing_struct* p_timing = p_via->p_timing;
+  uint32_t shift_timer_id = p_via->shift_timer_id;
   int32_t val = via_get_t2c_raw(p_via);
   val >>= 1;
+  if (timing_timer_is_running(p_timing, shift_timer_id)) {
+    int32_t shift_val = timing_get_timer_value(p_timing, shift_timer_id);
+    shift_val >>= 1;
+    shift_val--;
+    if (via_t2_shift_just_fired(p_via)) {
+      shift_val = -1;
+    }
+    val = ((val & 0xFF00) | (shift_val & 0xFF));
+  }
   return val;
 }
 
@@ -242,7 +296,7 @@ via_do_fire_t1(struct via_struct* p_via) {
    * interrupt again until T1CH has been re-written.
    */
   if (!(p_via->ACR & 0x40)) {
-    timing_set_firing(p_timing, timer_id, 0);
+    (void) timing_set_firing(p_timing, timer_id, 0);
   } else {
     int64_t delta = (p_via->T1L + 2);
     (void) timing_adjust_timer_value(p_timing, NULL, timer_id, (delta << 1));
@@ -258,17 +312,17 @@ via_do_fire_t2(struct via_struct* p_via) {
   p_via->t2_last_fire_cycles = timing_get_total_timer_ticks(p_timing);
 
   via_raise_interrupt(p_via, k_int_TIMER2);
-  timing_set_firing(p_timing, timer_id, 0);
+  (void) timing_set_firing(p_timing, timer_id, 0);
 }
 
 static void
 via_t1_fired(void* p) {
   struct via_struct* p_via = (struct via_struct*) p;
-  int64_t val = via_get_t1c(p_via);
+  uint16_t val = via_get_t1c(p_via);
 
   (void) val;
-  assert(val == -1);
-  assert(!p_via->externally_clocked);
+  assert(val == 0xFFFF);
+  assert(!p_via->t1_wall_clock);
 
   via_do_fire_t1(p_via);
 }
@@ -276,14 +330,73 @@ via_t1_fired(void* p) {
 static void
 via_t2_fired(void* p) {
   struct via_struct* p_via = (struct via_struct*) p;
-  int64_t val = via_get_t2c(p_via);
+  uint16_t val = via_get_t2c(p_via);
 
   (void) val;
-  assert(val == -1);
+  assert(val == 0xFFFF);
   assert(!p_via->externally_clocked);
   assert(!(p_via->ACR & 0x20)); /* Shouldn't fire in pulse counting mode. */
 
   via_do_fire_t2(p_via);
+}
+
+static void
+via_shift_fired(void* p) {
+  struct via_struct* p_via = (struct via_struct*) p;
+  struct timing_struct* p_timing = p_via->p_timing;
+  uint32_t t2_timer_id = p_via->t2_timer_id;
+  uint32_t shift_timer_id = p_via->shift_timer_id;
+  uint16_t t2c_val = via_get_t2c(p_via);
+  int64_t delta = ((p_via->T2L & 0xFF) + 2);
+  int32_t shift_counter = p_via->shift_counter;
+
+  p_via->t2_shift_last_fire_cycles = timing_get_total_timer_ticks(p_timing);
+
+  /* In shift mode, using T2 timing, only the low 8 bits are used as the
+   * counter.
+   */
+  (void) timing_adjust_timer_value(p_timing,
+                                   NULL,
+                                   shift_timer_id,
+                                   (delta << 1));
+
+  /* In shift mode, when the low 8 bits of T2 underflow, the high 8 bits are
+   * still decremented.
+   */
+  t2c_val >>= 8;
+  t2c_val--;
+  t2c_val <<= 8;
+  via_set_t2c(p_via, t2c_val, 0);
+
+  /* In shift mode, when the high 8 bits of T2 underflow, the one-shot interrupt
+   * still fires.
+   */
+  if ((t2c_val == 0xFF00) && timing_get_firing(p_timing, t2_timer_id)) {
+    via_do_fire_t2(p_via);
+  }
+
+  /* Actually do the shift if we are shifting. */
+  if (shift_counter != -1) {
+    /* The CB1 output shift clock toggles every timer expiry, and the actual
+     * shift is every other CB1 toggle.
+     */
+    /* TODO: incorrect timing. On real hardware it looks like there's a couple
+     * of ticks latency between timer expired and a new SR value reading back.
+     */
+    /* TODO: actually perform the CB1 and CB2 pin management. */
+    if (shift_counter == 1) {
+      uint8_t SR = p_via->SR;
+      int outgoing_bit = !!(SR & 0x80);
+      SR <<= 1;
+      SR |= outgoing_bit;
+      p_via->SR = SR;
+    }
+    shift_counter--;
+    if (shift_counter == -1) {
+      shift_counter = 1;
+    }
+    p_via->shift_counter = shift_counter;
+  }
 }
 
 struct via_struct*
@@ -295,6 +408,7 @@ via_create(int id,
 
   p_via->id = id;
   p_via->externally_clocked = externally_clocked;
+  p_via->t1_wall_clock = externally_clocked;
   p_via->p_bbc = p_bbc;
   p_via->p_timing = p_timing;
 
@@ -306,6 +420,10 @@ via_create(int id,
                                              "via_t2",
                                              via_t2_fired,
                                              p_via);
+  p_via->shift_timer_id = timing_register_timer(p_timing,
+                                                "shift",
+                                                via_shift_fired,
+                                                p_via);
 
   return p_via;
 }
@@ -320,6 +438,7 @@ via_power_on_reset(struct via_struct* p_via) {
   struct timing_struct* p_timing = p_via->p_timing;
   uint32_t t1_timer_id = p_via->t1_timer_id;
   uint32_t t2_timer_id = p_via->t2_timer_id;
+  uint32_t shift_timer_id = p_via->shift_timer_id;
 
   /* EMU NOTE:
    * We initialize the OR* / DDR* registers to 0. This matches jsbeeb and
@@ -356,12 +475,16 @@ via_power_on_reset(struct via_struct* p_via) {
   /* EMU NOTE: needs to be initialized to 1 otherwise Planetoid doesn't run. */
   p_via->t1_pb7 = 1;
 
+  if (!p_via->t1_wall_clock &&
+      !timing_timer_is_running(p_timing, t1_timer_id)) {
+    (void) timing_start_timer(p_timing, t1_timer_id);
+  }
   if (!p_via->externally_clocked) {
-    if (!timing_timer_is_running(p_timing, t1_timer_id)) {
-      timing_start_timer(p_timing, t1_timer_id);
-    }
     if (!timing_timer_is_running(p_timing, t2_timer_id)) {
-      timing_start_timer(p_timing, t2_timer_id);
+      (void) timing_start_timer(p_timing, t2_timer_id);
+    }
+    if (timing_timer_is_running(p_timing, shift_timer_id)) {
+      (void) timing_stop_timer(p_timing, shift_timer_id);
     }
   }
 
@@ -371,16 +494,23 @@ via_power_on_reset(struct via_struct* p_via) {
    * It's unclear whether "power on" / "reset" counts as an effective timer
    * load or not. Let's copy jsbeeb and b-em and say that it does not.
    */
-  timing_set_firing(p_timing, t1_timer_id, 0);
-  timing_set_firing(p_timing, t2_timer_id, 0);
+  (void) timing_set_firing(p_timing, t1_timer_id, 0);
+  (void) timing_set_firing(p_timing, t2_timer_id, 0);
+  (void) timing_set_firing(p_timing, shift_timer_id, 1);
 
   /* EMU: the counter values appear to be quasi-random on a real machine, but
    * we'll initialize them to 0xFFFF for deterministic behavior.
    */
-  via_set_t1c(p_via, 0xFFFF);
+  via_set_t1c(p_via, 0xFFFF, 0);
   p_via->T1L = 0xFFFF;
-  via_set_t2c(p_via, 0xFFFF);
+  via_set_t2c(p_via, 0xFFFF, 0);
   p_via->T2L = 0xFFFF;
+
+  p_via->t1_last_fire_cycles = 0;
+  p_via->t2_last_fire_cycles = 0;
+  p_via->t2_shift_last_fire_cycles = 0;
+
+  p_via->shift_counter = -1;
 
   /* Sets bus_value_a and IRA_cached. */
   via_update_port_a(p_via);
@@ -413,49 +543,73 @@ via_set_PCR_changed_callback(struct via_struct* p_via,
   p_via->p_PCR_changed_object = p_PCR_changed_object;
 }
 
-static void
-via_time_advance(struct via_struct* p_via, uint64_t ticks) {
-  int32_t t1c;
-  int32_t t2c;
-
+/* Timer 1 drives the MOS keyboard repeat and TIME clock. Interactive WASM
+ * fast mode can clock it from host time while leaving CPU, CRTC and Timer 2
+ * running at full speed. Switching preserves the existing timer state. */
+void
+via_set_t1_wall_clock(struct via_struct* p_via, int wall_clock) {
   struct timing_struct* p_timing = p_via->p_timing;
-
-  assert(p_via->externally_clocked);
-
-  t1c = via_get_t1c(p_via);
-  t1c -= ticks;
-  via_set_t1c(p_via, t1c);
-
-  if (t1c < 0) {
-    if (timing_get_firing(p_timing, p_via->t1_timer_id)) {
-      via_do_fire_t1(p_via);
-    }
-    t1c = via_get_t1c(p_via);
-  }
-
-  /* If TIMER2 is in pulse counting mode, it doesn't decrement. */
-  if (p_via->ACR & 0x20) {
+  uint32_t id = p_via->t1_timer_id;
+  wall_clock = !!wall_clock;
+  if (wall_clock == p_via->t1_wall_clock) {
     return;
   }
-
-  t2c = via_get_t2c(p_via);
-  t2c -= ticks;
-  via_set_t2c(p_via, t2c);
-
-  if (t2c < 0) {
-    if (timing_get_firing(p_timing, p_via->t2_timer_id)) {
-      via_do_fire_t2(p_via);
+  (void) via_get_t1c_raw(p_via);
+  p_via->t1_wall_clock = wall_clock;
+  if (wall_clock) {
+    if (timing_timer_is_running(p_timing, id)) {
+      (void) timing_stop_timer(p_timing, id);
     }
-    t2c = via_get_t2c(p_via);
+  } else if (!timing_timer_is_running(p_timing, id)) {
+    (void) timing_start_timer(p_timing, id);
   }
 }
 
 void
 via_apply_wall_time_delta(struct via_struct* p_via, uint64_t delta) {
-  if (!p_via->externally_clocked) {
+  struct timing_struct* p_timing = p_via->p_timing;
+  int32_t t1c;
+  int32_t t2c;
+
+  if (p_via->t1_wall_clock) {
+#ifdef BEEBJIT_WEB_API
+    /* Keep the signed raw countdown through underflow. Passing a negative
+     * count through via_set_t1c(uint16_t) wraps it to nearly 65536 and
+     * incorrectly delays the next MOS tick. The web scheduler delivers
+     * small deltas with CPU execution between them. */
+    t1c = via_get_t1c_raw(p_via) - (int32_t)(delta * 2);
+    via_set_t1c_raw(p_via, t1c);
+    if (t1c <= -2) {
+      if (timing_get_firing(p_timing, p_via->t1_timer_id)) {
+        via_do_fire_t1(p_via);
+      }
+      (void) via_get_t1c_raw(p_via);
+    }
+#else
+    t1c = via_get_t1c(p_via);
+    t1c -= delta;
+    via_set_t1c(p_via, t1c, 0);
+    if (t1c < 0) {
+      if (timing_get_firing(p_timing, p_via->t1_timer_id)) {
+        via_do_fire_t1(p_via);
+      }
+      (void) via_get_t1c(p_via);
+    }
+#endif
+  }
+
+  if (!p_via->externally_clocked || (p_via->ACR & 0x20)) {
     return;
   }
-  via_time_advance(p_via, delta);
+  t2c = via_get_t2c(p_via);
+  t2c -= delta;
+  via_set_t2c(p_via, t2c, 0);
+  if (t2c < 0) {
+    if (timing_get_firing(p_timing, p_via->t2_timer_id)) {
+      via_do_fire_t2(p_via);
+    }
+    (void) via_get_t2c(p_via);
+  }
 }
 
 uint8_t
@@ -474,6 +628,7 @@ sysvia_update_port_a(struct via_struct* p_via) {
   struct bbc_struct* p_bbc = p_via->p_bbc;
   struct keyboard_struct* p_keyboard = bbc_get_keyboard(p_bbc);
   struct cmos_struct* p_cmos = bbc_get_cmos(p_bbc);
+  struct sound_struct* p_sound = bbc_get_sound(p_bbc);
   int fire = 0;
   uint8_t IC32 = bbc_get_IC32(p_bbc);
   uint8_t peripheral_a = 0xFF;
@@ -511,10 +666,7 @@ sysvia_update_port_a(struct via_struct* p_via) {
 
   via_set_CA2(p_via, fire);
 
-  if (!(IC32 & 1)) {
-    struct sound_struct* p_sound = bbc_get_sound(p_via->p_bbc);
-    sound_sn_write(p_sound, bus_val);
-  }
+  sound_sn_set_bus_value(p_sound, bus_val);
 
   p_via->bus_value_a = bus_val;
 }
@@ -584,26 +736,6 @@ via_update_port_b(struct via_struct* p_via) {
   }
 }
 
-static void
-via_load_T1(struct via_struct* p_via) {
-  int32_t timer_val = p_via->T1L;
-  /* Increment the value because it must take effect in 1 tick. */
-  timer_val++;
-  via_set_t1c(p_via, timer_val);
-}
-
-static int
-via_t1_just_fired(struct via_struct* p_via) {
-  return (timing_get_total_timer_ticks(p_via->p_timing) ==
-          p_via->t1_last_fire_cycles);
-}
-
-static int
-via_t2_just_fired(struct via_struct* p_via) {
-  return (timing_get_total_timer_ticks(p_via->p_timing) ==
-          p_via->t2_last_fire_cycles);
-}
-
 static uint8_t
 via_read_ORB_internal(struct via_struct* p_via, int do_avoid_side_effects) {
   uint8_t orb;
@@ -644,55 +776,40 @@ via_read_ORB_internal(struct via_struct* p_via, int do_avoid_side_effects) {
 static uint8_t
 via_read_T1CL(struct via_struct* p_via, int do_avoid_side_effects) {
   uint8_t ret;
-  int32_t t1_val;
+  uint16_t t1_val;
   if (!via_t1_just_fired(p_via) && !do_avoid_side_effects) {
     via_clear_interrupt(p_via, k_int_TIMER1);
   }
   t1_val = via_get_t1c(p_via);
-  if (via_t1_just_fired(p_via)) {
-    /* If the timer is firing, return -1. Need to force this because the raw
-     * timer value is set to the relatch value plus one which must not be
-     * exposed.
-     */
-    t1_val = -1;
-  }
-  ret = (((uint16_t) t1_val) & 0xFF);
+  ret = (t1_val & 0xFF);
   return ret;
 }
 
 static uint8_t
 via_read_T1CH(struct via_struct* p_via) {
   uint8_t ret;
-  int32_t t1_val = via_get_t1c(p_via);
-  if (via_t1_just_fired(p_via)) {
-    /* If the timer is firing, return -1. Need to force this because the raw
-     * timer value is set to the relatch value plus one which must not be
-     * exposed.
-     */
-    t1_val = -1;
-  }
-
-  ret = (((uint16_t) t1_val) >> 8);
+  uint16_t t1_val = via_get_t1c(p_via);
+  ret = (t1_val >> 8);
   return ret;
 }
 
 static uint8_t
 via_read_T2CL(struct via_struct* p_via, int do_avoid_side_effects) {
   uint8_t ret;
-  int32_t t2_val;
+  uint16_t t2_val;
   if (!via_t2_just_fired(p_via) && !do_avoid_side_effects) {
     via_clear_interrupt(p_via, k_int_TIMER2);
   }
   t2_val = via_get_t2c(p_via);
-  ret = ((uint16_t) t2_val & 0xFF);
+  ret = (t2_val & 0xFF);
   return ret;
 }
 
 static uint8_t
 via_read_T2CH(struct via_struct* p_via) {
   uint8_t ret;
-  int32_t t2_val = via_get_t2c(p_via);
-  ret = ((uint16_t) t2_val >> 8);
+  uint16_t t2_val = via_get_t2c(p_via);
+  ret = (t2_val >> 8);
   return ret;
 }
 
@@ -709,6 +826,18 @@ via_read_ORA_internal(struct via_struct* p_via, int do_avoid_side_effects) {
     via_clear_interrupt(p_via, (k_int_CA1 | k_int_CA2));
   }
   return via_read_ORAnh(p_via);
+}
+
+static void
+via_check_start_shifting(struct via_struct* p_via) {
+  if ((p_via->ACR & 0x1C) != 0x10) {
+    return;
+  }
+  if (p_via->shift_counter != -1) {
+    return;
+  }
+  /* Only catering for continuous shifting at this time. */
+  p_via->shift_counter = 1;
 }
 
 static uint8_t
@@ -745,6 +874,7 @@ via_read_internal(struct via_struct* p_via,
   case k_via_T2CH:
     return via_read_T2CH(p_via);
   case k_via_SR:
+    via_check_start_shifting(p_via);
     ret = p_via->SR;
     break;
   case k_via_ACR:
@@ -835,6 +965,12 @@ via_write_ORB(struct via_struct* p_via, uint8_t val) {
 
 static void
 via_write_DDRA(struct via_struct* p_via, uint8_t val) {
+  /* The OS keyboard scan rewrites DDRA with its current value on every INKEY,
+   * and the port A recompute is the most expensive part of that scan.
+   */
+  if (val == p_via->DDRA) {
+    return;
+  }
   p_via->DDRA = val;
   via_update_port_a(p_via);
 }
@@ -852,7 +988,7 @@ via_write_T1CL(struct via_struct* p_via, uint8_t val) {
    * Finally hit by the second(?) stage Nightshade tape loader at $7300.
    */
   if (via_t1_just_fired(p_via) && (p_via->ACR & 0x40)) {
-    via_load_T1(p_via);
+    via_set_t1c(p_via, p_via->T1L, 1);
   }
 }
 
@@ -862,8 +998,8 @@ via_write_T1CH(struct via_struct* p_via, uint8_t val) {
     via_clear_interrupt(p_via, k_int_TIMER1);
   }
   p_via->T1L = ((val << 8) | (p_via->T1L & 0xFF));
-  via_load_T1(p_via);
-  timing_set_firing(p_via->p_timing, p_via->t1_timer_id, 1);
+  via_set_t1c(p_via, p_via->T1L, 1);
+  (void) timing_set_firing(p_via->p_timing, p_via->t1_timer_id, 1);
   /* EMU TODO: does this behave differently if t1_firing as well? */
   p_via->t1_pb7 = 0;
 }
@@ -875,24 +1011,51 @@ via_write_T2CL(struct via_struct* p_via, uint8_t val) {
 
 static void
 via_write_T2CH(struct via_struct* p_via, uint8_t val) {
-  int32_t timer_val;
+  struct timing_struct* p_timing = p_via->p_timing;
+  uint32_t shift_timer_id = p_via->shift_timer_id;
+  int is_for_next_tick = 0;
   if (!via_t2_just_fired(p_via)) {
     via_clear_interrupt(p_via, k_int_TIMER2);
   }
   p_via->T2L = ((val << 8) | (p_via->T2L & 0xFF));
-  timer_val = p_via->T2L;
-  /* Increment the value because it must take effect in 1 tick. */
-  if (!(p_via->ACR & 0x20)) {
-    timer_val++;
+  if (timing_timer_is_running(p_timing, shift_timer_id)) {
+    int64_t shift_val = ((p_via->T2L & 0xFF) + 2);
+    (void) timing_set_timer_value(p_timing,
+                                  shift_timer_id,
+                                  (shift_val << 1));
+    via_set_t2c(p_via, p_via->T2L, 0);
+  } else {
+    if (!(p_via->ACR & 0x20)) {
+      is_for_next_tick = 1;
+    }
+    via_set_t2c(p_via, p_via->T2L, is_for_next_tick);
   }
-  via_set_t2c(p_via, timer_val);
-  timing_set_firing(p_via->p_timing, p_via->t2_timer_id, 1);
+  (void) timing_set_firing(p_via->p_timing, p_via->t2_timer_id, 1);
 }
 
 static void
 via_write_ACR(struct via_struct* p_via, uint8_t val) {
+  struct timing_struct* p_timing = p_via->p_timing;
+  uint32_t t2_timer_id = p_via->t2_timer_id;
+  uint32_t shift_timer_id = p_via->shift_timer_id;
+  int is_shift_running = timing_timer_is_running(p_timing, shift_timer_id);
+
+  int was_pulse_counting = !!(p_via->ACR & 0x20);
+  int is_shift_at_T2 = ((val & 0x1C) == 0x10);
+  int is_T2_pulse_counting = !!(val & 0x20);
+  if (is_T2_pulse_counting) {
+    /* Pulse counting + shifting: set up in the frozen state. */
+    is_shift_at_T2 = 0;
+  }
+
   p_via->ACR = val;
   via_update_IRA_cached(p_via);
+
+  if (p_via->externally_clocked) {
+    /* Everything else is timer management, not used when externally clocked. */
+    return;
+  }
+
   /* EMU NOTE: some emulators re-arm timers when ACR is written to certain
    * modes but after some testing on a real beeb, we don't do anything
    * special here.
@@ -907,27 +1070,57 @@ via_write_ACR(struct via_struct* p_via, uint8_t val) {
    * See: tests.ssd:VIA.AC2
    */
   if (via_t1_just_fired(p_via) && (!(val & 0x40))) {
-    timing_set_firing(p_via->p_timing, p_via->t1_timer_id, 0);
+    (void) timing_set_firing(p_timing, p_via->t1_timer_id, 0);
   }
 
-  if (!p_via->externally_clocked) {
-    uint32_t t2_timer_id = p_via->t2_timer_id;
-    if (val & 0x20) {
-      /* Stop T2 if that bit is set. */
-      if (timing_timer_is_running(p_via->p_timing, t2_timer_id)) {
-        int32_t t2_val = via_get_t2c(p_via);
-        /* The value freezes after ticking one more time. */
-        via_set_t2c(p_via, (t2_val - 1));
-        (void) timing_stop_timer(p_via->p_timing, t2_timer_id);
-      }
-    } else {
-      /* Otherwise start it. */
-      if (!(timing_timer_is_running(p_via->p_timing, t2_timer_id))) {
-        int32_t t2_val = via_get_t2c(p_via);
-        /* The value starts ticking next cycle. */
-        via_set_t2c(p_via, (t2_val + 1));
-        (void) timing_start_timer(p_via->p_timing, t2_timer_id);
-      }
+  /* Currently only responding to "Shift out free running at T2 rate". */
+  if (is_shift_at_T2 && !is_shift_running) {
+    int64_t shift_timer_val;
+    uint16_t t2_val = via_get_t2c(p_via);
+
+    shift_timer_val = (t2_val & 0xFF);
+    // Trigger timer at -1.
+    shift_timer_val++;
+    // Convert 1MHz -> 2MHz ticks.
+    shift_timer_val <<= 1;
+
+    if (!was_pulse_counting) {
+      assert(timing_timer_is_running(p_timing, t2_timer_id));
+      (void) timing_stop_timer(p_timing, t2_timer_id);
+    }
+    (void) timing_start_timer_with_value(p_timing,
+                                         shift_timer_id,
+                                         shift_timer_val);
+    is_shift_running = 1;
+  } else if (!is_shift_at_T2 && is_shift_running) {
+    uint16_t t2_val = via_get_t2c(p_via);
+
+    assert(!timing_timer_is_running(p_timing, t2_timer_id));
+    (void) timing_stop_timer(p_timing, shift_timer_id);
+    (void) timing_start_timer_with_value(p_timing, t2_timer_id, 0);
+    via_set_t2c(p_via, t2_val, 0);
+
+    p_via->shift_counter = -1;
+
+    is_shift_running = 0;
+  }
+
+  if (is_T2_pulse_counting) {
+    assert(!is_shift_running);
+    /* Stop T2 if that bit is set. */
+    if (timing_timer_is_running(p_timing, t2_timer_id)) {
+      uint16_t t2_val = via_get_t2c(p_via);
+      /* The value freezes after ticking one more time. */
+      via_set_t2c(p_via, (t2_val - 1), 0);
+      (void) timing_stop_timer(p_timing, t2_timer_id);
+    }
+  } else if (!is_shift_running) {
+    /* Otherwise start it. */
+    if (!(timing_timer_is_running(p_timing, t2_timer_id))) {
+      uint16_t t2_val = via_get_t2c(p_via);
+      /* The value starts ticking next cycle. */
+      via_set_t2c(p_via, t2_val, 1);
+      (void) timing_start_timer(p_timing, t2_timer_id);
     }
   }
 }
@@ -1020,7 +1213,7 @@ via_write(struct via_struct* p_via, uint8_t reg, uint8_t val) {
     if (!via_t1_just_fired(p_via)) {
       via_clear_interrupt(p_via, k_int_TIMER1);
     } else if (p_via->ACR & 0x40) {
-      via_load_T1(p_via);
+      via_set_t1c(p_via, p_via->T1L, 1);
     }
     break;
   case k_via_T2CL:
@@ -1030,6 +1223,7 @@ via_write(struct via_struct* p_via, uint8_t reg, uint8_t val) {
     via_write_T2CH(p_via, val);
     return;
   case k_via_SR:
+    via_check_start_shifting(p_via);
     p_via->SR = val;
     break;
   case k_via_ACR:
@@ -1088,6 +1282,8 @@ via_write_ORB_with_countdown(struct via_struct* p_via,
                              uint8_t flags_ID,
                              uint8_t val,
                              uint64_t countdown) {
+  struct timing_struct* p_timing = p_via->p_timing;
+  timing_sync_countdown(p_timing, (countdown + 1));
   via_write_ORB(p_via, val);
   /* Writing ORB can cause peripherals to change the ORA bus value, which
    * in turn can cause an IRQ condition.
@@ -1101,6 +1297,8 @@ via_write_ORA_with_countdown(struct via_struct* p_via,
                              uint8_t flags_ID,
                              uint8_t val,
                              uint64_t countdown) {
+  struct timing_struct* p_timing = p_via->p_timing;
+  timing_sync_countdown(p_timing, (countdown + 1));
   via_write_ORA(p_via, val);
   /* Changing the ORA bus can cause an IRQ condition in a peripheral. */
   countdown = via_check_new_irq(p_via, flags_ID, countdown);
@@ -1112,6 +1310,8 @@ via_write_DDRA_with_countdown(struct via_struct* p_via,
                               uint8_t flags_ID,
                               uint8_t val,
                               uint64_t countdown) {
+  struct timing_struct* p_timing = p_via->p_timing;
+  timing_sync_countdown(p_timing, (countdown + 1));
   via_write_DDRA(p_via, val);
   /* Changing the ORA bus can cause an IRQ condition in a peripheral. */
   countdown = via_check_new_irq(p_via, flags_ID, countdown);
@@ -1209,6 +1409,8 @@ via_write_ORAnh_with_countdown(struct via_struct* p_via,
                                uint8_t flags_ID,
                                uint8_t val,
                                uint64_t countdown) {
+  struct timing_struct* p_timing = p_via->p_timing;
+  timing_sync_countdown(p_timing, (countdown + 1));
   via_write_ORAnh(p_via, val);
   /* Changing the ORA bus can cause an IRQ condition in a peripheral. */
   countdown = via_check_new_irq(p_via, flags_ID, countdown);
@@ -1400,7 +1602,7 @@ void via_set_registers(struct via_struct* p_via,
   p_via->T1L = T1L;
   via_set_t2c_raw(p_via, T2C_raw);
   p_via->T2L = T2L;
-  timing_set_firing(p_timing, p_via->t1_timer_id, !t1_oneshot_fired);
-  timing_set_firing(p_timing, p_via->t2_timer_id, !t2_oneshot_fired);
+  (void) timing_set_firing(p_timing, p_via->t1_timer_id, !t1_oneshot_fired);
+  (void) timing_set_firing(p_timing, p_via->t2_timer_id, !t2_oneshot_fired);
   p_via->t1_pb7 = t1_pb7;
 }

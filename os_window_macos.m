@@ -19,6 +19,7 @@ struct os_window_struct {
   CGContextRef context;
   int pipe_read;
   int pipe_write;
+  int is_closed;
 };
 
 static uint8_t s_cocoa_keycode_lookup[256];
@@ -265,6 +266,7 @@ os_window_main_thread_start(void (*p_beebjit_main)(void)) {
   ssize_t ret;
   uint8_t val = 'C';
   (void) notification;
+  _osWindow->is_closed = 1;
   /* Signal the main beebjit event loop. */
   ret = write(_osWindow->pipe_write, &val, 1);
   if (ret != 1) {
@@ -325,9 +327,15 @@ os_window_create(uint32_t width, uint32_t height) {
     /* We use CG bitmaps and not NSBitmapImageRep, because the latter seems to
      * cache a point-in-time view of the pixel buffer, leading to the screen not
      * updating.
+     * The bitmap is tagged with the window's color space. With any other, e.g.
+     * device RGB, Core Animation color converts every frame on the CPU when it
+     * commits the layer contents, which was most of the idle CPU on an M1.
      */
     CGColorSpaceRef colorSpace =
-        CGColorSpaceCreateWithName(kCGColorSpaceLinearSRGB);
+        CGColorSpaceRetain([[window colorSpace] CGColorSpace]);
+    if (colorSpace == NULL) {
+      colorSpace = CGColorSpaceCreateDeviceRGB();
+    }
     uint32_t bitmapInfo = (kCGImageByteOrder32Little |
                            kCGImageAlphaPremultipliedFirst);
     CGContextRef context = CGBitmapContextCreate(NULL,
@@ -339,8 +347,8 @@ os_window_create(uint32_t width, uint32_t height) {
                                                  bitmapInfo);
     p_window->context = context;
     CGColorSpaceRelease(colorSpace);
-    assert(CGBitmapContextGetBytesPerRow(context) == (width * 4));
 
+    assert(CGBitmapContextGetBytesPerRow(context) == (width * 4));
     uint8_t* p_buffer = CGBitmapContextGetData(context);
     p_window->p_buffer = (uint32_t*) p_buffer;
   });
@@ -441,7 +449,7 @@ os_window_sync_buffer_to_screen(struct os_window_struct* p_window) {
      * that beebjit doesn't start drawing in the paint buffer until it has been
      * committed to screen. This is an attempt to paint right away.
      */
-    [view setNeedsLayout:YES];
+    [view setNeedsDisplay:YES];
     [view displayIfNeeded];
   });
 }
@@ -456,9 +464,5 @@ os_window_process_events(struct os_window_struct* p_window) {
 
 int
 os_window_is_closed(struct os_window_struct* p_window) {
-  /* This is only called after we signal the close event, which is the only
-   * event we send to the beebjit main loop.
-   */
-  (void) p_window;
-  return 1;
+  return p_window->is_closed;
 }

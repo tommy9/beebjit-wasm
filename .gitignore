@@ -14,3 +14,12 @@ timing.rom
 win/
 /.dir-locals.el
 /TAGS
+
+# New WASM build output and local compiler cache.
+/dist/
+/.cache/
+/dist-test/
+
+/dist-profile/
+
+/dist-api/

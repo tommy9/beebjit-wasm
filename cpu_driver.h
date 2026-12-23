@@ -15,6 +15,7 @@ enum {
   k_cpu_mode_interp = 1,
   k_cpu_mode_inturbo = 2,
   k_cpu_mode_jit = 3,
+  k_cpu_mode_wasmjit = 4,
 };
 
 enum {

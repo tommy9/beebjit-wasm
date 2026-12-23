@@ -2,6 +2,7 @@
 #include "config.h"
 #include "cpu_driver.h"
 #include "keyboard.h"
+#include "interp.h"
 #include "log.h"
 #include "os_channel.h"
 #include "os_poller.h"
@@ -14,10 +15,12 @@
 #include "serial_ula.h"
 #include "sound.h"
 #include "state.h"
+#include "state_6502.h"
 #include "test.h"
 #include "util.h"
 #include "version.h"
 #include "video.h"
+#include "via.h"
 #include "wd_fdc.h"
 
 /* For asm_jit_is_default(). */
@@ -41,14 +44,15 @@ static const char **s_argv;
 
 #ifndef __EMSCRIPTEN__
 static void main_save_frame(const char *p_frames_dir, uint32_t save_frame_count,
-                            struct render_struct *p_render) {
+                            uint64_t ticks, struct render_struct *p_render) {
   char file_name[256];
   struct util_file *p_file;
   uint32_t *p_buffer = render_get_buffer(p_render);
   uint32_t size = render_get_buffer_size(p_render);
 
-  (void)snprintf(file_name, sizeof(file_name), "%s/beebjit_frame_%d.bgra",
-                 p_frames_dir, save_frame_count);
+  (void)snprintf(file_name, sizeof(file_name),
+                 "%s/beebjit_frame_%d_%" PRIu64 ".bgra", p_frames_dir,
+                 save_frame_count, ticks);
   p_file = util_file_open(&file_name[0], 1, 1);
   if (p_file == NULL) {
     util_bail("util_file_open failed");
@@ -68,12 +72,40 @@ static struct os_window_struct *g_p_window = NULL;
 static struct os_poller_struct *g_p_poller = NULL;
 static struct render_struct *g_p_render = NULL;
 static struct video_struct *g_p_video = NULL;
-static int g_web_fast_mode = 0;
+/* The core fast flag is the source of truth for both the UI and scheduling. */
+static int g_web_last_fast_mode = -1;
+/* Keep explicit -accurate sessions cycle-accurate even when fast-forwarding. */
+static int g_web_realtime_keyboard = 1;
+static int g_web_initial_fast = 0;
+
+static void web_update_fast_mode_control(void) {
+  int mode = bbc_get_fast_flag(g_p_bbc);
+  if (mode != g_web_last_fast_mode) {
+    if (g_web_realtime_keyboard) {
+      via_set_t1_wall_clock(bbc_get_sysvia(g_p_bbc),
+                           mode || g_web_initial_fast);
+    }
+    g_web_last_fast_mode = mode;
+    EM_ASM(
+        {
+          var checkbox = document.getElementById('fastMode');
+          if (checkbox) {
+            checkbox.checked = !!$0;
+            checkbox.disabled = false;
+          }
+        },
+        mode);
+  }
+}
 
 EMSCRIPTEN_KEEPALIVE
 void set_web_fast_mode(int mode) {
-  g_web_fast_mode = mode;
-  log_do_log(k_log_misc, k_log_info, "Web fast mode: %d", mode);
+  if (!g_p_bbc) {
+    return;
+  }
+  bbc_set_fast_flag(g_p_bbc, !!mode);
+  web_update_fast_mode_control();
+  log_do_log(k_log_misc, k_log_info, "Web fast mode: %d", !!mode);
 }
 
 static void web_main_loop(void) {
@@ -107,25 +139,27 @@ static void web_main_loop(void) {
     work_time_budget = 12.0;
 
   double start_work = emscripten_get_now();
-  int did_work = 0;
   int do_render_sync = 0;
   int do_clear = 0;
 
   double pending_full_render = 0;
-  double last_video_time = s_last_time;
+  /* Poll all host events before emulating, without changing CPU pacing. */
+  os_window_web_process_events(g_p_window);
+  int fast = bbc_get_fast_flag(g_p_bbc);
+  web_update_fast_mode_control();
 
-  /* Cycle accumulator for normal mode to handle fractional cycles/jitter */
+  /* Don't carry realtime debt into or out of uncapped execution. */
   static double s_cycle_debt = 0.0;
+  static int s_was_fast = 0;
+  if (fast != s_was_fast) {
+    s_cycle_debt = 0.0;
+    s_was_fast = fast;
+  }
 
-  if (g_web_fast_mode) {
+  if (fast) {
     /* FAST MODE: Run uncapped within time budget */
     do {
-      if (g_p_video) {
-        /* Sync video to EMULATED time (fast forward) */
-        // video_apply_wall_time_delta(g_p_video, 5000);
-      }
       bbc_run_slice(g_p_bbc, 10000);
-      did_work = 1;
 
       /* DRAIN MESSAGE QUEUE */
       os_poller_poll(g_p_poller);
@@ -167,18 +201,9 @@ static void web_main_loop(void) {
       cycles_to_run = 200000.0;
 
     while (cycles_to_run >= 10000.0) {
-      /* Update video to REAL time (throttles VSYNC to 50Hz) */
-      double loop_now = emscripten_get_now();
-      double video_delta_ms = loop_now - last_video_time;
-      if (g_p_video && video_delta_ms > 0.0) {
-        video_apply_wall_time_delta(g_p_video,
-                                    (uint64_t)(video_delta_ms * 1000.0));
-        last_video_time = loop_now;
-      }
-
+      /* The BBC housekeeping timer already advances peripherals. */
       bbc_run_slice(g_p_bbc, 10000);
       cycles_to_run -= 10000.0;
-      did_work = 1;
 
       /* DRAIN MESSAGE QUEUE */
       os_poller_poll(g_p_poller);
@@ -221,11 +246,19 @@ static void web_main_loop(void) {
       render_clear_buffer(g_p_render);
     }
   }
-
-  /* Process Input */
-  os_window_process_events(g_p_window);
 }
 #endif
+
+static void main_request_exit(struct bbc_struct *p_bbc, uint32_t exit_value) {
+  /* Ask the BBC thread to stop. It sends k_message_exited, the main loop
+   * breaks, and the normal teardown runs (e.g. finishing a -wavfile).
+   */
+  struct cpu_driver *p_cpu_driver = bbc_get_cpu_driver(p_bbc);
+  if (!(p_cpu_driver->p_funcs->get_flags(p_cpu_driver) & k_cpu_flag_exited)) {
+    p_cpu_driver->p_funcs->apply_flags(p_cpu_driver, k_cpu_flag_exited, 0);
+    p_cpu_driver->p_funcs->set_exit_value(p_cpu_driver, exit_value);
+  }
+}
 
 static void beebjit_main(void) {
   int i_args;
@@ -261,6 +294,7 @@ static void beebjit_main(void) {
   const char *load_name = NULL;
   const char *capture_name = NULL;
   const char *replay_name = NULL;
+  const char *wav_file_name = NULL;
   const char *p_create_hfe_file = NULL;
   const char *p_create_hfe_spec = NULL;
   const char *p_frames_dir = ".";
@@ -363,6 +397,9 @@ static void beebjit_main(void) {
     } else if (has_1 && !strcmp(arg, "-replay")) {
       replay_name = val1;
       ++i_args;
+    } else if (has_1 && !strcmp(arg, "-wavfile")) {
+      wav_file_name = val1;
+      ++i_args;
     } else if (has_1 && (!strcmp(arg, "-disc") || !strcmp(arg, "-disc0") ||
                          !strcmp(arg, "-0"))) {
       if (num_discs_0 == k_max_discs_per_drive) {
@@ -409,6 +446,10 @@ static void beebjit_main(void) {
         mode = k_cpu_mode_jit;
       } else if (!strcmp(val1, "interp")) {
         mode = k_cpu_mode_interp;
+#ifdef __EMSCRIPTEN__
+      } else if (!strcmp(val1, "wasmjit")) {
+        mode = k_cpu_mode_wasmjit;
+#endif
       } else if (!strcmp(val1, "inturbo")) {
         mode = k_cpu_mode_inturbo;
       } else {
@@ -512,7 +553,7 @@ static void beebjit_main(void) {
       nula_flag = 1;
     } else if (!strcmp(arg, "-version") || !strcmp(arg, "-v")) {
       (void)printf("beebjit " BEEBJIT_VERSION "\n");
-      exit(0);
+      os_exit(0);
     } else if (!strcmp(arg, "-help") || !strcmp(arg, "--help") ||
                !strcmp(arg, "-h")) {
       (void)printf(
@@ -534,7 +575,10 @@ static void beebjit_main(void) {
           "debugger.\n"
           "-print             : if -debug, print every instruction run.\n"
           "-mode              : CPU emulation driver: jit,interp,inturbo "
-          "(default jit).\n"
+          "(default jit on supported native hosts).\n"
+#ifdef __EMSCRIPTEN__
+          "                   : WASM: interp (default), wasmjit (experimental).\n"
+#endif
           "-fast              : run CPU as fast as host can; lowers accuracy.\n"
           "-accurate          : run accurately; only does anything with "
           "-fast.\n"
@@ -547,7 +591,7 @@ static void beebjit_main(void) {
           "-help              : show this help text.\n"
           "-more              : show more, less common options.\n"
           "");
-      exit(0);
+      os_exit(0);
     } else if (!strcmp(arg, "-more")) {
       (void)printf(
           "-frame-cycles   <c>: start saving frame images after <c> cycles.\n"
@@ -564,12 +608,28 @@ static void beebjit_main(void) {
           "-key-remap  <f> <t>: remap physical key from / to. See EXAMPLES.\n"
           "-nula              : use a VideoNuLA (early support).\n"
           "");
-      exit(0);
+      os_exit(0);
     } else {
       log_do_log(k_log_misc, k_log_warning,
                  "unknown command line option or missing argument: %s", arg);
     }
   }
+
+#ifdef __EMSCRIPTEN__
+  /* The native code generators do not target WebAssembly yet. */
+  if ((mode != k_cpu_mode_interp && mode != k_cpu_mode_wasmjit) || test_flag) {
+    util_bail("WASM supports -mode interp and -mode wasmjit (not -test)");
+  }
+  if (headless_flag && !stop_cycles) {
+    util_bail("WASM -headless requires a finite -cycles budget");
+  }
+  if (!headless_flag && stop_cycles) {
+    util_bail("WASM -cycles currently requires -headless");
+  }
+  if (headless_flag && frame_cycles) {
+    util_bail("WASM headless frame capture is not implemented yet");
+  }
+#endif
 
   if (is_master_flag) {
     has_sideways_ram = 1;
@@ -631,16 +691,18 @@ static void beebjit_main(void) {
 
   if (test_flag) {
     test_do_tests(p_bbc);
-    exit(0);
+    os_exit(0);
   }
 
   if (nula_flag) {
     bbc_set_nula(p_bbc, nula_flag);
   }
 
+#ifndef __EMSCRIPTEN__
   if (stop_cycles != 0) {
     bbc_set_stop_cycles(p_bbc, stop_cycles);
   }
+#endif
   if (p_commands != NULL) {
     bbc_set_commands(p_bbc, p_commands);
   }
@@ -698,7 +760,7 @@ static void beebjit_main(void) {
   }
 
   if (convert_hfe_flag || convert_ssd_flag || convert_adl_flag) {
-    exit(0);
+    os_exit(0);
   }
 
   /* Load the tapes! */
@@ -740,6 +802,18 @@ static void beebjit_main(void) {
   } else if (frame_cycles > 0) {
     /* TODO: push this down into video.c. */
     render_create_internal_buffer(p_render);
+  } else {
+    /* Headless doesn't render, unless saving frames or using framestop. */
+    video_set_headless(bbc_get_video(p_bbc), 1);
+  }
+
+  /* Links need to be set before bbc_power_on_reset(). */
+  if (keyboard_links != -1) {
+    keyboard_set_links(p_keyboard, keyboard_links);
+  }
+  for (i = 0; i < keyboard_num_remaps; i++) {
+    keyboard_add_remap(p_keyboard, keyboard_remap_from[i],
+                       keyboard_remap_to[i]);
   }
 
   /* Do the power on reset before any of the below options that change state:
@@ -783,13 +857,6 @@ static void beebjit_main(void) {
       bbc_set_compat_old_1MHz_cycles(p_bbc);
     }
   }
-  if (keyboard_links != -1) {
-    keyboard_set_links(p_keyboard, keyboard_links);
-  }
-  for (i = 0; i < keyboard_num_remaps; i++) {
-    keyboard_add_remap(p_keyboard, keyboard_remap_from[i],
-                       keyboard_remap_to[i]);
-  }
 
   p_poller = os_poller_create();
   if (p_poller == NULL) {
@@ -815,6 +882,9 @@ static void beebjit_main(void) {
       sound_set_driver(bbc_get_sound(p_bbc), p_sound_driver);
     }
   }
+  if (wav_file_name != NULL) {
+    sound_set_wav_file_name(bbc_get_sound(p_bbc), wav_file_name);
+  }
 
 #ifndef __EMSCRIPTEN__
 #endif
@@ -835,9 +905,110 @@ static void beebjit_main(void) {
                           handle_channel_write_bbc, handle_channel_read_ui,
                           handle_channel_write_ui);
 
-  /* ... existing code ... */
-
 #ifdef __EMSCRIPTEN__
+  if (headless_flag) {
+    /* Run the same interpreter as the browser, without SDL or its event loop.
+     * bbc_run_slice installs its own stop timer. This process is single-use;
+     * exit directly rather than joining a native CPU thread that never ran.
+     */
+    struct cpu_driver *p_cpu = bbc_get_cpu_driver(p_bbc);
+    uint64_t start_cycles = bbc_get_cycles(p_bbc);
+    double start_ms = emscripten_get_now();
+    bbc_run_slice(p_bbc, stop_cycles);
+    double elapsed_ms = emscripten_get_now() - start_ms;
+    uint64_t cycles = bbc_get_cycles(p_bbc) - start_cycles;
+    double mhz = (elapsed_ms > 0.0) ? cycles / (elapsed_ms * 1000.0) : 0.0;
+    run_result = p_cpu->p_funcs->get_exit_value(p_cpu);
+    printf("WASM headless: cycles=%" PRIu64 " pc=%04X result=%08X "
+           "elapsed_ms=%.3f MHz=%.2f\n",
+           cycles, (unsigned int)state_6502_get_pc(bbc_get_6502(p_bbc)),
+           (unsigned int)run_result, elapsed_ms, mhz);
+    /* Deterministic comparison data, independent of elapsed wall time. */
+    uint8_t a, x, y, sp, p;
+    uint16_t pc;
+    uint32_t hash = 2166136261u;
+    uint64_t c1, c2;
+    state_6502_get_registers(bbc_get_6502(p_bbc), &a, &x, &y, &sp, &p, &pc);
+    const uint8_t* mem = bbc_get_mem_read(p_bbc);
+    for (unsigned i = 0; i < 65536; ++i) {
+      hash = (hash ^ mem[i]) * 16777619u;
+    }
+    p_cpu->p_funcs->get_custom_counters(p_cpu, &c1, &c2);
+    printf("WASM state: A=%02X X=%02X Y=%02X S=%02X P=%02X PC=%04X "
+           "mem=%08X\n", a, x, y, sp, p, pc, hash);
+    if (mode == k_cpu_mode_wasmjit) {
+      printf("WASM JIT: compiled=%" PRIu64 " guest_cycles=%" PRIu64 "\n",
+             c1, c2);
+      uint64_t regions, region_cycles;
+      interp_wasmjit_region_counters(p_cpu, &regions, &region_cycles);
+      printf("WASM regions: compiled=%" PRIu64 " guest_cycles=%" PRIu64 "\n",
+             regions, region_cycles);
+      uint64_t attempts, stale;
+      double base_ms, region_ms;
+      interp_wasmjit_region_profile(p_cpu, &attempts, &stale, &base_ms, &region_ms);
+      printf("WASM region profile: attempts=%" PRIu64 " stale=%" PRIu64
+             " baseline_compile_ms=%.3f region_compile_ms=%.3f\n",
+             attempts, stale, base_ms, region_ms);
+      uint64_t cyclic[15];
+      double cyclic_ms;
+      interp_wasmjit_cyclic(p_cpu, cyclic, &cyclic_ms);
+      printf("WASM cycles: compiled=%" PRIu64 " attempts=%" PRIu64 " calls=%" PRIu64
+             " success=%" PRIu64 " blocks=%" PRIu64 " laps=%" PRIu64
+             " multi=%" PRIu64 " guest_cycles=%" PRIu64 " stale=%" PRIu64
+             " retired=%" PRIu64 " max_blocks=%" PRIu64 " region_paths=%" PRIu64
+             " two=%" PRIu64 " three=%" PRIu64 " four=%" PRIu64 " compile_ms=%.3f\n",
+             cyclic[0], cyclic[1], cyclic[2], cyclic[3], cyclic[4], cyclic[5], cyclic[6],
+             cyclic[7], cyclic[8], cyclic[9], cyclic[10], cyclic[11], cyclic[12],
+             cyclic[13], cyclic[14], cyclic_ms);
+      uint64_t chaining[10];
+      double pair_ms;
+      interp_wasmjit_chaining(p_cpu, chaining, &pair_ms);
+      printf("WASM pairs: compiled=%" PRIu64 " attempts=%" PRIu64 " calls=%" PRIu64
+             " double=%" PRIu64 " guest_cycles=%" PRIu64 " stale=%" PRIu64
+             " retired=%" PRIu64 " compile_ms=%.3f region_pairs=%" PRIu64
+             " region_calls=%" PRIu64 " region_cycles=%" PRIu64 "\n",
+             chaining[0], chaining[1], chaining[2], chaining[3], chaining[4],
+             chaining[5], chaining[6], pair_ms, chaining[7], chaining[8], chaining[9]);
+      uint64_t eliminated[2];
+      interp_wasmjit_liveness(p_cpu, eliminated);
+      printf("WASM liveness: eliminated_effects=%" PRIu64 " eliminated_bytes=%" PRIu64 "\n",
+             eliminated[0], eliminated[1]);
+#ifdef WASM_DISPATCH_PROFILE
+      interp_wasmjit_dispatch_profile(p_cpu);
+      /* Text-mode snapshot makes long replay phases identifiable. The
+       * CRTC start address is circular, not necessarily &7C00. */
+      if (util_has_option(p_opt_flags, "wasm:profile-screen")) {
+        struct video_struct* v = bbc_get_video(p_bbc);
+        if (video_get_ula_control(v) & 2) {
+          uint8_t crtc[k_video_crtc_num_registers];
+          video_get_crtc_registers(v, crtc);
+          unsigned start = ((unsigned)crtc[12] << 8) | crtc[13];
+          unsigned base = (!is_master_flag && !(start & 0x800)) ? 0x3c00 : 0x7c00;
+          for (unsigned row = 0; row < 25; ++row) {
+            char line[41];
+            for (unsigned col = 0; col < 40; ++col) {
+              unsigned ch = mem[base | ((start + row*40 + col) & 0x3ff)] & 127;
+              line[col] = ch >= 32 && ch < 127 ? (char)ch : ' ';
+            }
+            line[40] = 0;
+            printf("WASM screen: %s\n", line);
+          }
+        } else {
+          printf("WASM screen: (bitmap mode; text snapshot unavailable)\n");
+        }
+      }
+#endif
+      uint64_t adaptive[5];
+      interp_wasmjit_region_adaptive(p_cpu, adaptive);
+      printf("WASM adaptive: accepted=%" PRIu64 " retired=%" PRIu64
+             " retried=%" PRIu64 " unstable=%" PRIu64 " sampled_budget_skips=%" PRIu64 "\n",
+             adaptive[0], adaptive[1], adaptive[2], adaptive[3], adaptive[4]);
+    }
+    if (expect && run_result != expect) {
+      util_bail("run result %X is not as expected (%X)", run_result, expect);
+    }
+    exit(0);
+  }
   p_video = bbc_get_video(p_bbc);
   g_p_bbc = p_bbc;
   g_p_window = p_window;
@@ -854,11 +1025,17 @@ static void beebjit_main(void) {
 
   os_poller_add_handle(p_poller, handle_channel_read_ui);
 
+  g_web_realtime_keyboard = !accurate_flag;
+  g_web_initial_fast = fast_flag && !accurate_flag;
+  /* Apply the launch-time flag through the same path as runtime toggles. */
+  bbc_set_fast_flag(p_bbc, bbc_get_fast_flag(p_bbc));
+  web_update_fast_mode_control();
   emscripten_set_main_loop(web_main_loop, 0, 1);
 #else
   bbc_run_async(p_bbc);
 
-  os_poller_add_handle(p_poller, handle_channel_read_ui);
+  os_poller_add_handle(p_poller,
+                       os_channel_get_poll_handle(handle_channel_read_ui));
   if (window_handle != -1) {
     os_poller_add_handle(p_poller, window_handle);
   }
@@ -873,7 +1050,7 @@ static void beebjit_main(void) {
       int do_full_render;
       int do_clear_after_paint;
       int save_frame;
-      uint64_t cycles;
+      uint64_t ticks;
       int do_ack_rendered;
 
       bbc_client_receive_message(p_bbc, &message);
@@ -887,11 +1064,11 @@ static void beebjit_main(void) {
 
       do_full_render = message.data[1];
       do_clear_after_paint = message.data[2];
-      cycles = message.data[3];
+      ticks = message.data[3];
       do_ack_rendered = message.data[4];
 
       save_frame = 0;
-      if ((frame_cycles > 0) && (cycles >= frame_cycles) &&
+      if ((frame_cycles > 0) && (ticks >= frame_cycles) &&
           (save_frame_count < max_frames)) {
         save_frame = 1;
       }
@@ -903,11 +1080,11 @@ static void beebjit_main(void) {
         os_window_sync_buffer_to_screen(p_window);
       }
       if (save_frame) {
-        main_save_frame(p_frames_dir, save_frame_count, p_render);
+        main_save_frame(p_frames_dir, save_frame_count, ticks, p_render);
         save_frame_count++;
         if (is_exit_on_max_frames_flag && (save_frame_count == max_frames)) {
           log_do_log(k_log_misc, k_log_info, "save frame count exit");
-          exit(0);
+          main_request_exit(p_bbc, 0xFFFFFFFE);
         }
       }
       if (do_clear_after_paint) {
@@ -921,17 +1098,14 @@ static void beebjit_main(void) {
 
     if (window_open && os_poller_handle_triggered(p_poller, 1)) {
       os_window_process_events(p_window);
-      if (os_window_is_closed(p_window)) {
-        struct cpu_driver *p_cpu_driver = bbc_get_cpu_driver(p_bbc);
-        log_do_log(k_log_misc, k_log_info, "OS window closed");
-        window_open = 0;
-        if (!(p_cpu_driver->p_funcs->get_flags(p_cpu_driver) &
-              k_cpu_flag_exited)) {
-          p_cpu_driver->p_funcs->apply_flags(p_cpu_driver, k_cpu_flag_exited,
-                                             0);
-          p_cpu_driver->p_funcs->set_exit_value(p_cpu_driver, 0xFFFFFFFF);
-        }
-      }
+    }
+    /* Checked every time around, because window events may also be processed
+     * when syncing a frame to the screen.
+     */
+    if (window_open && os_window_is_closed(p_window)) {
+      log_do_log(k_log_misc, k_log_info, "OS window closed");
+      window_open = 0;
+      main_request_exit(p_bbc, 0xFFFFFFFF);
     }
   }
 #endif
@@ -959,13 +1133,13 @@ static void beebjit_main(void) {
   util_free(p_opt_flags);
   util_free(p_log_flags);
 
-  exit(0);
+  os_exit(0);
 }
 
 int main(int argc, const char *argv[]) {
   s_argc = argc;
   s_argv = argv;
-  /* The beebjit_main function calls exit() and should not return.
+  /* The beebjit_main function calls os_exit() and should not return.
    * The OS window function can launch beebjit_main on a new thread if it needs
    * the main thread for itself. This is the case on MacOS. For other OS's,
    * beebjit_main is simply called on the main thread.

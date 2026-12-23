@@ -145,6 +145,9 @@ cpu_driver_alloc(int mode,
 
   switch (mode) {
   case k_cpu_mode_interp:
+#ifdef __EMSCRIPTEN__
+  case k_cpu_mode_wasmjit:
+#endif
     p_cpu_driver = interp_create(p_funcs, is_65c12);
     if (p_cpu_driver == NULL) {
       util_bail("interp_create() failed");

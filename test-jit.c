@@ -556,10 +556,10 @@ jit_test_dynamic_operand_3(void) {
     jit_enter(s_p_cpu_driver);
     interp_testing_unexit(s_p_interp);
     if (i == 0) {
-      /* We expect the optimzied away opcode to flag as invalidated, if the
-       * opcode it was merged into is invalidated.
+      /* The optimized away opcode keeps a host NOP, so the self-modify only
+       * invalidates it, not the opcode before it.
        */
-      test_expect_u32(1,
+      test_expect_u32(0,
                       jit_metadata_has_invalidated_code(s_p_metadata, 0x1000));
       test_expect_u32(1,
                       jit_metadata_has_invalidated_code(s_p_metadata, 0x1003));
@@ -947,7 +947,9 @@ jit_test_compile_metadata(void) {
   test_expect_u32(-1, a);
   util_buffer_destroy(p_buf);
 
-  /* Test a forward elimination, one instruction after the block start. */
+  /* Test a forward elimination, one instruction after the block start. The
+   * eliminated CLC keeps a host NOP, and so its own jit_ptr.
+   */
   p_buf = util_buffer_create();
   util_buffer_setup(p_buf, (s_p_mem + 0x2000), 0x100);
   emit_CLD(p_buf);
@@ -957,7 +959,8 @@ jit_test_compile_metadata(void) {
   state_6502_set_pc(s_p_state_6502, 0x2000);
   jit_enter(s_p_cpu_driver);
   interp_testing_unexit(s_p_interp);
-  test_expect_eq(s_p_jit->jit_ptrs[0x2000], s_p_jit->jit_ptrs[0x2001]);
+  test_expect_neq(s_p_jit->jit_ptrs[0x2000], s_p_jit->jit_ptrs[0x2001]);
+  test_expect_neq(s_p_jit->jit_ptrs[0x2001], s_p_jit->jit_ptrs[0x2002]);
   test_expect_neq(s_p_jit->jit_ptrs[0x2000], s_p_jit->jit_ptrs[0x2002]);
   cycles = jit_compiler_testing_get_cycles_fixup(s_p_compiler, 0x2000);
   test_expect_u32(12, cycles);
@@ -1051,20 +1054,23 @@ jit_test_compile_binary(void) {
   p_binary = jit_test_get_binary(s_p_metadata, 0x3100);
 #if defined(__x86_64__)
   /* btr    r13d, 0x3
+   * nop    (the eliminated CLC)
    * add    al,  0x1
    */
   /* Uses the longer-form countdown check, so fix up p_binary. */
   p_binary -= 6;
   p_binary += 11;
-  p_expect = "\x41\x0f\xba\xf5\x03" "\x04\x01";
-  expect_len = 2;
+  p_expect = "\x41\x0f\xba\xf5\x03" "\x90" "\x04\x01";
+  expect_len = 8;
 #elif defined(__aarch64__)
   /* and   x5, x5, #0xfffffffffffffff7
+   * nop   (the eliminated CLC)
    * mov   x20, #0x1
    * add   x4, x20, x0
    */
-  p_expect = "\xa5\xf8\x7c\x92" "\x34\x00\x80\xd2" "\x84\x02\x00\x8b";
-  expect_len = 12;
+  p_expect = "\xa5\xf8\x7c\x92" "\x1f\x20\x03\xd5" "\x34\x00\x80\xd2"
+             "\x84\x02\x00\x8b";
+  expect_len = 16;
 #endif
   test_expect_binary(p_expect, p_binary, expect_len);
 
@@ -1129,15 +1135,15 @@ jit_test_compile_binary(void) {
   util_buffer_destroy(p_buf);
   p_binary = jit_test_get_binary(s_p_metadata, 0x3300);
 #if defined(__x86_64__)
-  /* movzx  edx, BYTE PTR [rbp-0x10]
-   * mov    dh, BYTE PTR [rbp-0x0f]
-   * xor    al, BYTE PTR [rdx+rcx*1+0x10008000]
-   * mov    BYTE PTR [rdx+rcx*1+0x11008000], al
+  /* movzx  ecx, BYTE PTR [rbp-0x10]
+   * mov    ch, BYTE PTR [rbp-0x0f]
+   * xor    al, BYTE PTR [rcx+rdx*1+0x10008000]
+   * mov    BYTE PTR [rcx+rdx*1+0x11008000], al
    */
-  p_expect = "\x0f\xb6\x55\xf0"
-             "\x8a\x75\xf1"
-             "\x32\x84\x0a\x00\x80\x00\x10"
-             "\x88\x84\x0a\x00\x80\x00\x11";
+  p_expect = "\x0f\xb6\x4d\xf0"
+             "\x8a\x6d\xf1"
+             "\x32\x84\x11\x00\x80\x00\x10"
+             "\x88\x84\x11\x00\x80\x00\x11";
   expect_len = 21;
 #elif defined(__aarch64__)
   /* TODO: the second add y / addr check can also be eliminated. */
@@ -1184,20 +1190,22 @@ jit_test_compile_binary(void) {
   util_buffer_destroy(p_buf);
   p_binary = jit_test_get_binary(s_p_metadata, 0x3400);
 #if defined(__x86_64__)
-  /* movzx  edx, BYTE PTR [rbp-0x35]
-   * mov    dh, BYTE PTR [rbp-0x34]
-   * movzx  eax, BYTE PTR [rdx+rbp*1-0x7c]
+  /* movzx  ecx, BYTE PTR [rbp-0x35]
+   * mov    ch, BYTE PTR [rbp-0x34]
+   * movzx  eax, BYTE PTR [rcx+rbp*1-0x7c]
    * mov    BYTE PTR [rbp-0x3f],al
-   * movzx  eax,BYTE PTR [rdx+rbp*1-0x7d]
+   * nop    (the eliminated DEY)
+   * movzx  eax,BYTE PTR [rcx+rbp*1-0x7d]
    * mov    BYTE PTR [rbp-0x40],al
    */
-  p_expect = "\x0f\xb6\x55\xcb"
-             "\x8a\x75\xcc"
-             "\x0f\xb6\x44\x2a\x84"
+  p_expect = "\x0f\xb6\x4d\xcb"
+             "\x8a\x6d\xcc"
+             "\x0f\xb6\x44\x29\x84"
              "\x88\x45\xc1"
-             "\x0f\xb6\x44\x2a\x83"
+             "\x90"
+             "\x0f\xb6\x44\x29\x83"
              "\x88\x45\xc0";
-  expect_len = 23;
+  expect_len = 24;
 #elif defined(__aarch64__)
   /* ldrb  w22, [x27, #75]
    * ldrb  w4, [x27, #76]
@@ -1207,6 +1215,7 @@ jit_test_compile_binary(void) {
    * tbnz  w4, #16, 0x3001a0068
    * ldrb  w0, [x27, x21]
    * strb  w0, [x28, #65]
+   * nop   (the eliminated DEY)
    * add   x21, x22, #0x3
    * add   x4, x21, #0x4000
    * tbnz  w4, #16, 0x3001a005c
@@ -1215,10 +1224,11 @@ jit_test_compile_binary(void) {
    */
   p_expect = "\x76\x2f\x41\x39" "\x64\x33\x41\x39" "\xd6\x22\x04\xaa"
              "\xd5\x12\x00\x91" "\xa4\x12\x40\x91" "\x64\x02\x80\x37"
-             "\x60\x6b\x75\x38" "\x80\x07\x01\x39" "\xd5\x0e\x00\x91"
-             "\xa4\x12\x40\x91" "\x64\x01\x80\x37" "\x60\x6b\x75\x38"
+             "\x60\x6b\x75\x38" "\x80\x07\x01\x39" "\x1f\x20\x03\xd5"
+             "\xd5\x0e\x00\x91"
+             "\xa4\x12\x40\x91" "\x44\x01\x80\x37" "\x60\x6b\x75\x38"
              "\x80\x03\x01\x39";
-  expect_len = 52;
+  expect_len = 56;
 #endif
   test_expect_binary(p_expect, p_binary, expect_len);
 
@@ -1242,13 +1252,13 @@ jit_test_compile_binary(void) {
   jit_compiler_testing_set_dynamic_operand(s_p_compiler, 0);
   p_binary = jit_test_get_binary(s_p_metadata, 0x3500);
 #if defined(__x86_64__)
-  /* movzx  edx,BYTE PTR [rbp+0x3481]
-   * mov    dh,BYTE PTR [rbp+0x3482]
-   * movzx  eax,BYTE PTR [rdx+rbx*1+0x10008000]
+  /* movzx  ecx,BYTE PTR [rbp+0x3481]
+   * mov    ch,BYTE PTR [rbp+0x3482]
+   * movzx  eax,BYTE PTR [rcx+rbx*1+0x10008000]
    */
-  p_expect = "\x0f\xb6\x95\x81\x34\x00\x00"
-             "\x8a\xb5\x82\x34\x00\x00"
-             "\x0f\xb6\x84\x1a\x00\x80\x00\x10";
+  p_expect = "\x0f\xb6\x8d\x81\x34\x00\x00"
+             "\x8a\xad\x82\x34\x00\x00"
+             "\x0f\xb6\x84\x19\x00\x80\x00\x10";
   expect_len = 21;
 #elif defined(__aarch64__)
   /* mov   x21, #0x3501
@@ -1284,17 +1294,25 @@ jit_test_compile_binary(void) {
   p_binary = jit_test_get_binary(s_p_metadata, 0x3600);
 #if defined(__x86_64__)
   /* shr    r14b, 1
-   * rcl    BYTE PTR [rbp-0x4e], 1
-   * rcl    BYTE PTR [rbp-0x4f], 1
+   * movzx  esi, BYTE PTR [rbp-0x4e]
+   * adc    sil, sil
+   * mov    BYTE PTR [rbp-0x4e], sil
+   * movzx  esi, BYTE PTR [rbp-0x4f]
+   * adc    sil, sil
    * setb   r14b
+   * mov    BYTE PTR [rbp-0x4f], sil
    * dec    bl
    */
   p_expect = "\x41\xd0\xee"
-             "\xd0\x55\xb2"
-             "\xd0\x55\xb1"
+             "\x0f\xb6\x75\xb2"
+             "\x40\x10\xf6"
+             "\x40\x88\x75\xb2"
+             "\x0f\xb6\x75\xb1"
+             "\x40\x10\xf6"
              "\x41\x0f\x92\xc6"
+             "\x40\x88\x75\xb1"
              "\xfe\xcb";
-  expect_len = 15;
+  expect_len = 29;
 #elif defined(__aarch64__)
   /* ldrb  w20, [x27, #0x32]
    * mov   x4, x6
@@ -1319,6 +1337,84 @@ jit_test_compile_binary(void) {
   expect_len = 56;
 #endif
   test_expect_binary(p_expect, p_binary, expect_len);
+
+#if defined(__x86_64__)
+  /* Check INC / DEC zpx are a single RMW, on the indirect read alias. */
+  p_buf = util_buffer_create();
+  util_buffer_setup(p_buf, (s_p_mem + 0x3D00), 0x100);
+  emit_INC(p_buf, k_zpx, 0x40);
+  emit_DEC(p_buf, k_zpx, 0x41);
+  emit_EXIT(p_buf);
+  state_6502_set_pc(s_p_state_6502, 0x3D00);
+  jit_enter(s_p_cpu_driver);
+  interp_testing_unexit(s_p_interp);
+  util_buffer_destroy(p_buf);
+  p_binary = jit_test_get_binary(s_p_metadata, 0x3D00);
+  /* lea    ecx, [rbx+0x40]
+   * movzx  ecx, cl
+   * inc    BYTE PTR [rcx+0x10008000]
+   * lea    ecx, [rbx+0x41]
+   * movzx  ecx, cl
+   * dec    BYTE PTR [rcx+0x10008000]
+   */
+  p_expect = "\x8d\x4b\x40"
+             "\x0f\xb6\xc9"
+             "\xfe\x81\x00\x80\x00\x10"
+             "\x8d\x4b\x41"
+             "\x0f\xb6\xc9"
+             "\xfe\x89\x00\x80\x00\x10";
+  expect_len = 24;
+  test_expect_binary(p_expect, p_binary, expect_len);
+#endif
+
+#if defined(__x86_64__)
+  /* Check STA zpx stores via the read mapping, like the loads. */
+  p_buf = util_buffer_create();
+  util_buffer_setup(p_buf, (s_p_mem + 0x3E00), 0x100);
+  emit_STA(p_buf, k_zpx, 0x40);
+  emit_EXIT(p_buf);
+  state_6502_set_pc(s_p_state_6502, 0x3E00);
+  jit_enter(s_p_cpu_driver);
+  interp_testing_unexit(s_p_interp);
+  util_buffer_destroy(p_buf);
+  p_binary = jit_test_get_binary(s_p_metadata, 0x3E00);
+  /* Uses the longer-form countdown check, so fix up p_binary. */
+  p_binary -= 6;
+  p_binary += 11;
+  /* lea    ecx, [rbx+0x40]
+   * movzx  ecx, cl
+   * mov    BYTE PTR [rcx+0x10008000], al
+   */
+  p_expect = "\x8d\x4b\x40"
+             "\x0f\xb6\xc9"
+             "\x88\x81\x00\x80\x00\x10";
+  expect_len = 12;
+  test_expect_binary(p_expect, p_binary, expect_len);
+#endif
+
+#if defined(__x86_64__)
+  /* Check INC abs,X on an always-RAM range is a single x64 RMW on the
+   * indirect read alias, with the invalidation address folded into one load.
+   */
+  p_buf = util_buffer_create();
+  util_buffer_setup(p_buf, (s_p_mem + 0x4000), 0x100);
+  emit_INC(p_buf, k_abx, 0x02A1);
+  emit_EXIT(p_buf);
+  state_6502_set_pc(s_p_state_6502, 0x4000);
+  jit_enter(s_p_cpu_driver);
+  interp_testing_unexit(s_p_interp);
+  util_buffer_destroy(p_buf);
+  p_binary = jit_test_get_binary(s_p_metadata, 0x4000);
+  /* inc    BYTE PTR [rbx+0x100082a1]
+   * mov    esi, DWORD PTR [rdi+rbx*4+0xa84]
+   * mov    BYTE PTR [rsi], 0xcc
+   */
+  p_expect = "\xfe\x83\xa1\x82\x00\x10"
+             "\x8b\xb4\x9f\x84\x0a\x00\x00"
+             "\xc6\x06\xcc";
+  expect_len = 16;
+  test_expect_binary(p_expect, p_binary, expect_len);
+#endif
 
   /* Check the output for an SBC chain rolling into an ADC.
    * Exile has similar sequences where the carry flag does a bit of a journey!
@@ -1434,8 +1530,11 @@ jit_test_compile_binary(void) {
   /* Uses the longer-form countdown check, so fix up p_binary. */
   p_binary -= 6;
   p_binary += 11;
-  /* 64-byte blocks: "\x0f\x84\xaf\x00\x00\x00" "\x4d\x8d\x7f\xfe"; */
+#if K_JIT_BYTES_SHIFT == 6
+  p_expect = "\x0f\x84\xaf\x00\x00\x00" "\x4d\x8d\x7f\xfe";
+#else
   p_expect = "\x0f\x84\x6f\x01\x00\x00" "\x4d\x8d\x7f\xfe";
+#endif
   expect_len = 10;
 #elif defined(__aarch64__)
   /* b.eq  0x61d0180
@@ -1469,9 +1568,13 @@ jit_test_compile_binary(void) {
    * setae  r14b
    * jb     0x60ec1c0
    */
-  /* 64-byte blocks: "\x0f\x82\xaa\x01\x00\x00" */
+#if K_JIT_BYTES_SHIFT == 6
+  p_expect = "\x0f\xb6\x45\xc5" "\x3c\x96" "\x41\x0f\x93\xc6"
+             "\x0f\x82\xaa\x01\x00\x00";
+#else
   p_expect = "\x0f\xb6\x45\xc5" "\x3c\x96" "\x41\x0f\x93\xc6"
              "\x0f\x82\x6a\x03\x00\x00";
+#endif
   expect_len = 16;
 #elif defined(__aarch64__)
   /* ldrb  w0, [x27, #69]
@@ -1500,9 +1603,9 @@ jit_test_compile_binary(void) {
   p_binary = jit_test_get_binary(s_p_metadata, 0x3C00);
 #if defined(__x86_64__)
   /* add    bl, 2
-   * inc    cl
+   * inc    dl
    */
-  p_expect = "\x80\xc3\x02" "\xfe\xc1";
+  p_expect = "\x80\xc3\x02" "\xfe\xc2";
   expect_len = 5;
 #elif defined(__aarch64__)
   /* add   x1, x1, #0x2
@@ -1513,6 +1616,42 @@ jit_test_compile_binary(void) {
   expect_len = 12;
 #endif
   test_expect_binary(p_expect, p_binary, expect_len);
+
+  /* Check that a block consisting of a single opcode, which then jumps to the
+   * next block because of a block split, is still optimized. The opcode sets
+   * the NZ flags so the faster countdown check, which clobbers them, is
+   * expected.
+   */
+  p_buf = util_buffer_create();
+  util_buffer_setup(p_buf, (s_p_mem + 0x3F00), 0x100);
+  emit_LDA(p_buf, k_imm, 0x01);
+  emit_LDX(p_buf, k_imm, 0x02);
+  emit_EXIT(p_buf);
+  /* Compile the block at $3F02 first, so that $3F00 compiles as one opcode. */
+  state_6502_set_pc(s_p_state_6502, 0x3F02);
+  jit_enter(s_p_cpu_driver);
+  interp_testing_unexit(s_p_interp);
+  state_6502_set_pc(s_p_state_6502, 0x3F00);
+  jit_enter(s_p_cpu_driver);
+  interp_testing_unexit(s_p_interp);
+  util_buffer_destroy(p_buf);
+  p_binary = jit_test_get_binary(s_p_metadata, 0x3F00);
+#if defined(__x86_64__)
+  /* sub    r15, 0x2
+   * jb     <countdown expired, epilog at end of chunk>
+   * mov    eax, 0x1
+   * test   al, al
+   */
+  /* Include the countdown check itself, so fix up p_binary. */
+  p_binary -= 6;
+#if K_JIT_BYTES_SHIFT == 6
+  p_expect = "\x49\x83\xef\x02" "\x72\x35" "\xb8\x01\x00\x00\x00" "\x84\xc0";
+#else
+  p_expect = "\x49\x83\xef\x02" "\x72\x75" "\xb8\x01\x00\x00\x00" "\x84\xc0";
+#endif
+  expect_len = 13;
+  test_expect_binary(p_expect, p_binary, expect_len);
+#endif
 }
 
 void

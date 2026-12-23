@@ -2354,6 +2354,9 @@ main(int argc, const char* argv[]) {
   emit_INC(p_buf, k_abs, 0x8000);
   /* Include an OS ROM hit for codegen comparison. */
   emit_INC(p_buf, k_abs, 0xC000);
+  emit_REQUIRE_NF(p_buf, 0);
+  emit_INC(p_buf, k_abs, 0xF000);
+  emit_REQUIRE_NF(p_buf, 1);
   emit_JMP(p_buf, k_abs, 0xE180);
 
   /* Issue a SAX zpy; this was asserting the x64 backend. */
@@ -2811,8 +2814,173 @@ main(int argc, const char* argv[]) {
   emit_STA(p_buf, k_abs, 0xFE30); /* Page in BASIC. */
   emit_JMP(p_buf, k_abs, 0xE800);
 
-  /* End of test. */
+  /* Test SLO abs to the swram / ROM area.
+   * Quest compiles this in a block at $0BD1 but doesn't execute it because
+   * the block exits with an always taken BEQ.
+   */
   set_new_index(p_buf, 0x2800);
+  emit_LDA(p_buf, k_imm, 0x01);
+  /* SLO $8000.
+   * BASIC paged in, $8000 has value $C9.
+   */
+  util_buffer_add_3b(p_buf, 0x0F, 0x00, 0x80);
+  emit_REQUIRE_CF(p_buf, 1);
+  emit_REQUIRE_EQ(p_buf, 0x93);
+  emit_JMP(p_buf, k_abs, 0xE840);
+
+  /* Test that an ADC / SBC keeps its decimal mode check if SED or PLP may
+   * have set D since an earlier check in the block. Example: Zarm.
+   */
+  set_new_index(p_buf, 0x2840);
+  emit_LDA(p_buf, k_imm, 0x5F);
+  emit_CLC(p_buf);
+  emit_ADC(p_buf, k_imm, 0x01);
+  emit_SED(p_buf);
+  emit_SEC(p_buf);
+  emit_SBC(p_buf, k_imm, 0x01);
+  emit_CLD(p_buf);
+  emit_REQUIRE_EQ(p_buf, 0x59);
+  emit_JMP(p_buf, k_abs, 0xE854);
+  emit_LDA(p_buf, k_imm, 0x0C);   /* PLP sets D after a CLD. Keep I. */
+  emit_PHA(p_buf);
+  emit_CLD(p_buf);
+  emit_PLP(p_buf);
+  emit_LDA(p_buf, k_imm, 0x60);
+  emit_SEC(p_buf);
+  emit_SBC(p_buf, k_imm, 0x01);
+  emit_CLD(p_buf);
+  emit_REQUIRE_EQ(p_buf, 0x59);
+  emit_JMP(p_buf, k_abs, 0xE880);
+
+  /* Test a dynamic operand on CPX abs, which has no x64 form that compares
+   * with the address directly.
+   */
+  set_new_index(p_buf, 0x2880);
+  emit_LDA(p_buf, k_imm, 0xEC);   /* CPX $0000 */
+  emit_STA(p_buf, k_abs, 0x4F00);
+  emit_LDA(p_buf, k_imm, 0x00);
+  emit_STA(p_buf, k_abs, 0x4F01);
+  emit_STA(p_buf, k_abs, 0x4F02);
+  emit_LDA(p_buf, k_imm, 0x60);   /* RTS */
+  emit_STA(p_buf, k_abs, 0x4F03);
+  emit_LDX(p_buf, k_imm, 16);
+  emit_INC(p_buf, k_abs, 0x4F01);
+  emit_JSR(p_buf, 0x4F00);
+  emit_DEX(p_buf);
+  emit_BNE(p_buf, -9);
+  emit_LDA(p_buf, k_imm, 0x13);
+  emit_STA(p_buf, k_zpg, 0x70);
+  emit_LDA(p_buf, k_imm, 0x70);
+  emit_STA(p_buf, k_abs, 0x4F01);
+  emit_LDX(p_buf, k_imm, 0x07);
+  emit_JSR(p_buf, 0x4F00);
+  emit_REQUIRE_CF(p_buf, 0);
+  emit_REQUIRE_NF(p_buf, 1);
+  emit_LDX(p_buf, k_imm, 0x13);
+  emit_JSR(p_buf, 0x4F00);
+  emit_REQUIRE_ZF(p_buf, 1);
+  emit_JMP(p_buf, k_abs, 0xE900);
+
+  /* Test the carry from a CMP survives a CLI bouncing to a pending IRQ. */
+  set_new_index(p_buf, 0x2900);
+  emit_SEI(p_buf);
+  emit_LDA(p_buf, k_imm, 0xC0);
+  emit_STA(p_buf, k_abs, 0xFE4E);
+  emit_LDA(p_buf, k_imm, 0x01);
+  emit_STA(p_buf, k_abs, 0xFE44);
+  emit_LDA(p_buf, k_imm, 0x00);
+  emit_STA(p_buf, k_abs, 0xFE45);
+  emit_LDA(p_buf, k_abs, 0xFE4D);
+  emit_AND(p_buf, k_imm, 0x40);
+  emit_BEQ(p_buf, -7);
+  emit_LDA(p_buf, k_imm, 0x20);
+  emit_STA(p_buf, k_zpg, 0x70);
+  emit_LDA(p_buf, k_zpg, 0x70);
+  emit_CMP(p_buf, k_imm, 0x80);   /* Carry clear, but not known to the JIT. */
+  emit_CLI(p_buf);
+  emit_NOP(p_buf);
+  emit_REQUIRE_CF(p_buf, 0);
+  emit_SEI(p_buf);
+  emit_LDA(p_buf, k_imm, 0x7F);
+  emit_STA(p_buf, k_abs, 0xFE4E);
+  emit_JMP(p_buf, k_abs, 0xE940);
+
+  /* Test a sub-instruction where the preceding opcode's code spills into the
+   * sub-instruction's host block. Example: Sabre Wulf calls a routine with
+   * BRK, and the BRK handler returns to the BRK's padding byte, a TAY.
+   */
+  set_new_index(p_buf, 0x2940);
+  emit_LDA(p_buf, k_imm, 0x68);   /* BRK handler at $E968. */
+  emit_STA(p_buf, k_abs, 0x4040);
+  emit_LDA(p_buf, k_imm, 0xE9);
+  emit_STA(p_buf, k_abs, 0x4041);
+  emit_LDX(p_buf, k_imm, 0x08);
+  emit_BRK(p_buf);                /* $E94C, a block start. */
+  emit_TAY(p_buf);                /* $E94D, the BRK's padding byte. */
+  emit_DEX(p_buf);
+  emit_BNE(p_buf, -5);
+  emit_TYA(p_buf);
+  emit_REQUIRE_EQ(p_buf, 0x5A);
+  emit_LDA(p_buf, k_imm, 0x00);   /* Unset BRK vector. */
+  emit_STA(p_buf, k_abs, 0x4040);
+  emit_STA(p_buf, k_abs, 0x4041);
+  emit_JMP(p_buf, k_abs, 0xE980);
+  util_buffer_set_pos(p_buf, 0x2968);
+  emit_PLA(p_buf);                /* Drop the stacked P and return address. */
+  emit_PLA(p_buf);
+  emit_PLA(p_buf);
+  emit_LDA(p_buf, k_imm, 0x5A);
+  emit_JMP(p_buf, k_abs, 0xE94D);
+
+  /* Test an indefinite loop, of the kind the optimizer collapses, whose branch
+   * is a dynamic opcode. The collapse used to crash looking for the branch.
+   * Example: Sherston loaders, reloaded over BASIC's string buffer.
+   */
+  set_new_index(p_buf, 0x2980);
+  emit_LDX(p_buf, k_imm, 8);
+  emit_LDA(p_buf, k_imm, 0xD0);   /* Rewrite the BNE to make it dynamic. */
+  emit_STA(p_buf, k_abs, 0x31F5);
+  emit_JSR(p_buf, 0x31F0);
+  emit_DEX(p_buf);
+  emit_BNE(p_buf, -11);
+  emit_LDA(p_buf, k_imm, 0xAD);   /* Recompile the whole loop. */
+  emit_STA(p_buf, k_abs, 0x31F0);
+  emit_JSR(p_buf, 0x31F0);
+  emit_REQUIRE_ZF(p_buf, 1);
+  emit_JMP(p_buf, k_abs, 0xE9C0);
+
+  /* Test a store that modifies the operand of the very next opcode, where that
+   * opcode is optimized away and its value propagated. Example: Advanced
+   * Folio. The routine is copied to RAM so it is freshly compiled.
+   */
+  set_new_index(p_buf, 0x29C0);
+  emit_LDX(p_buf, k_imm, 9);
+  emit_LDA(p_buf, k_abx, 0xF200);
+  emit_STA(p_buf, k_abx, 0x4E00);
+  emit_DEX(p_buf);
+  emit_BPL(p_buf, -9);
+  emit_LDX(p_buf, k_imm, 0x00);
+  emit_JSR(p_buf, 0x4E00);
+  emit_LDA(p_buf, k_zpg, 0x70);
+  emit_REQUIRE_EQ(p_buf, 0x00);
+  emit_JMP(p_buf, k_abs, 0xEA00);
+
+  /* Test a store that changes the very next opcode, where that opcode is
+   * optimized away: CLC into SEC, where the CLC was merged into an ADD.
+   */
+  set_new_index(p_buf, 0x2A00);
+  emit_LDX(p_buf, k_imm, 10);
+  emit_LDA(p_buf, k_abx, 0xF210);
+  emit_STA(p_buf, k_abx, 0x4E00);
+  emit_DEX(p_buf);
+  emit_BPL(p_buf, -9);
+  emit_JSR(p_buf, 0x4E00);
+  emit_LDA(p_buf, k_zpg, 0x70);
+  emit_REQUIRE_EQ(p_buf, 0x3A);
+  emit_JMP(p_buf, k_abs, 0xEA40);
+
+  /* End of test. */
+  set_new_index(p_buf, 0x2A40);
   emit_EXIT(p_buf);
 
   /* Some program code that we copy to ROM at $F000 to RAM at $3000 */
@@ -3016,6 +3184,35 @@ main(int argc, const char* argv[]) {
   emit_ADC(p_buf, k_zpg, 0xF1);   /* Sets C and V. */
   emit_ORA(p_buf, k_imm, 0x08);   /* Intel can't recover C / V across or. */
   emit_ADC(p_buf, k_imm, 0x01);   /* Sets C and V again. */
+  emit_RTS(p_buf);
+
+  /* For testing collapse of a loop with a dynamic opcode. */
+  set_new_index(p_buf, 0x31F0);
+  emit_LDA(p_buf, k_abs, 0x31F8);
+  emit_CMP(p_buf, k_imm, 0x32);
+  emit_BNE(p_buf, -7);
+  emit_RTS(p_buf);
+  util_buffer_add_1b(p_buf, 0x32);
+
+  /* For testing a store to the operand of an optimized away opcode. Copied to
+   * $4E00. The LDX #$63 is dead, and its value goes into the STX $70.
+   */
+  set_new_index(p_buf, 0x3200);
+  emit_STX(p_buf, k_abs, 0x4E04);
+  emit_LDX(p_buf, k_imm, 0x63);
+  emit_STX(p_buf, k_zpg, 0x70);
+  emit_LDX(p_buf, k_imm, 0x4F);
+  emit_RTS(p_buf);
+
+  /* For testing a store that turns an optimized away CLC into SEC. Copied to
+   * $4E00.
+   */
+  set_new_index(p_buf, 0x3210);
+  emit_LDA(p_buf, k_imm, 0x38);   /* SEC */
+  emit_STA(p_buf, k_abs, 0x4E05);
+  emit_CLC(p_buf);
+  emit_ADC(p_buf, k_imm, 0x01);
+  emit_STA(p_buf, k_zpg, 0x70);
   emit_RTS(p_buf);
 
   /* Need this byte here for a specific test. */

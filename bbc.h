@@ -74,6 +74,16 @@ void bbc_set_pc(struct bbc_struct *p_bbc, uint16_t pc);
 
 void bbc_run_async(struct bbc_struct *p_bbc);
 void bbc_run_slice(struct bbc_struct *p_bbc, uint64_t cycles);
+#ifdef BEEBJIT_WEB_API
+uint32_t bbc_web_run_slice(struct bbc_struct *p_bbc, uint32_t cycles);
+void bbc_web_reset(struct bbc_struct *p_bbc, int hard);
+int bbc_web_mount_ssd(struct bbc_struct* p_bbc, int drive, const char* path, int protected);
+int bbc_web_can_write_main(struct bbc_struct *p_bbc, uint32_t end);
+/* Observational memory: view 0 program, 1 main, 2 shadow, 3 ANDY,
+ * 16..31 physical sideways bank (outside the view, foreground mapping). */
+int bbc_web_read_view(struct bbc_struct* p_bbc, uint32_t view,
+                      uint32_t addr, uint32_t len, uint8_t* out);
+#endif
 uint32_t bbc_get_run_result(struct bbc_struct *p_bbc);
 int bbc_check_do_break(struct bbc_struct *p_bbc);
 int bbc_replay_seek(struct bbc_struct *p_bbc, uint64_t seek_target);
@@ -100,7 +110,7 @@ void bbc_set_IC32(struct bbc_struct *p_bbc, uint8_t val);
 
 uint8_t *bbc_get_mem_read(struct bbc_struct *p_bbc);
 uint8_t *bbc_get_mem_write(struct bbc_struct *p_bbc);
-void bbc_set_memory_block(struct bbc_struct *p_bbc, uint16_t addr, uint16_t len,
+void bbc_set_memory_block(struct bbc_struct *p_bbc, uint16_t addr, uint32_t len,
                           uint8_t *p_src_mem);
 void bbc_memory_write(struct bbc_struct *p_bbc, uint16_t addr_6502,
                       uint8_t val);
