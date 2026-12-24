@@ -40,6 +40,9 @@ fi
 # An optional separate build contains the upstream-generated regression ROMs.
 # Keep it separate from the normal browser distribution.
 output=dist
+# The SDL and profiling builds are local diagnostics. The API release
+# is stripped by default; opt into symbols only for local debugging.
+debug_flag=-g
 set --
 if [ "${WASM_TEST_ROMS:-0}" = 1 ]; then
     output=dist-test
@@ -89,6 +92,8 @@ if [ "${WASM_API:-0}" = 1 ]; then
         exit 1
     fi
     output=dist-api
+    debug_flag=-g0
+    if [ "${WASM_DEBUG:-0}" = 1 ]; then debug_flag=-g; fi
     entry=web_emulator.c
     set -- "$@" -DBEEBJIT_WEB_API --no-entry -s MODULARIZE=1 \
         -s EXPORT_ES6=1 -s ENVIRONMENT=web,node -s WASM_BIGINT=1 \
@@ -115,7 +120,7 @@ emcc -Wall -Wextra \
     -s ALLOW_TABLE_GROWTH=1 \
     -s FORCE_FILESYSTEM=1 \
     -s ASSERTIONS=0 \
-    -g \
+    "$debug_flag" \
     "$@" \
     asm/asm_abi.c asm/asm_tables.c asm/asm_util.c \
     asm/asm_common.c asm/asm_common.S \
@@ -137,6 +142,21 @@ emcc -Wall -Wextra \
     util.c util_string.c util_container.c util_compress.c
 
 if [ "${WASM_API:-0}" = 1 ]; then
+    cp LICENSE LICENSE.GPL-3.0 COPYING CREDITS LICENSE.miniz "$output/"
+    mkdir -p "$output/licenses"
+    sdk_dir=$(dirname "$(command -v emcc)")
+    cp "$sdk_dir/LICENSE" "$output/licenses/Emscripten.txt"
+    # Runtime libraries linked by Emscripten may contain separately licensed code.
+    cp "$sdk_dir/system/lib/libc/musl/COPYRIGHT" "$output/licenses/musl.txt"
+    cp "$sdk_dir/system/lib/compiler-rt/LICENSE.TXT" "$output/licenses/compiler-rt.txt"
+    for lib in libcxx libcxxabi libunwind llvm-libc; do
+        if [ -f "$sdk_dir/system/lib/$lib/LICENSE.TXT" ]; then
+            cp "$sdk_dir/system/lib/$lib/LICENSE.TXT" "$output/licenses/$lib.txt"
+        fi
+    done
+    if [ -f "$sdk_dir/system/lib/mimalloc/LICENSE" ]; then
+        cp "$sdk_dir/system/lib/mimalloc/LICENSE" "$output/licenses/mimalloc.txt"
+    fi
     cp web-emulator.mjs "$output/emulator.mjs"
     cp web-emulator.d.ts "$output/emulator.d.ts"
     cp web-emulator.d.ts "$output/emulator.d.mts"
@@ -145,6 +165,8 @@ if [ "${WASM_API:-0}" = 1 ]; then
         cp "roms/$name" "$output/roms/$name"
     done
     cp roms/mos3.20/*.rom "$output/roms/mos3.20/"
+    cp roms/README "$output/roms/README"
+    cp roms/mos3.20/README "$output/roms/mos3.20/README"
     cp web-api-smoke.html "$output/smoke.html"
     cp web-standalone.html "$output/index.html"
     cp web-browser.mjs "$output/browser.mjs"
@@ -153,6 +175,7 @@ if [ "${WASM_API:-0}" = 1 ]; then
     cp web-standalone.mjs "$output/standalone.mjs"
     cp web-standalone.css "$output/standalone.css"
     touch "$output/.nojekyll"
+    printf '{"emscripten":"%s"}\n' "$(emcc -dumpversion)" > "$output/BUILD-INFO.json"
     python3 - "$output" <<'PY_API_ID'
 import hashlib
 import sys

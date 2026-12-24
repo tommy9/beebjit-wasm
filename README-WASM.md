@@ -4,8 +4,9 @@
 
 This checkout was cloned from the local Emscripten branch at `08f608d` (Get
 fullscreen working), based on cached upstream master `2e2b6c6`. The original
-checkout is unchanged. `origin` points to the upstream GitHub repository and
-`local-previous` points to the original local checkout. The supplied GitHub ZIP `beebjit-master.zip` identifies revision
+checkout is unchanged. The public fork is tommy9/beebjit-wasm; the upstream
+repository is scarybeasts/beebjit. The history of the port was cleaned for
+release, so earlier fork-specific commit IDs below are historical references. The supplied GitHub ZIP `beebjit-master.zip` identifies revision
 `80ed51d4a865bc48700af5a817f100fd989896d7` (12 December 2026). The upstream
 changes relative to `2e2b6c6` have been merged into this working tree and tested.
 The ZIP is not a Git repository, so the working tree still records the local
@@ -35,9 +36,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ```
 
 Navigate to <http://127.0.0.1:8000/beebjit.html> in a browser. The output is in
-`dist/`: HTML, JavaScript, WASM and the existing ROM/test-disk package. Do not
-use the generated files in the repository root; those are inherited historical
-build artifacts. The package is for local development, not a public deployment;
+`dist/`: HTML, JavaScript, WASM and the existing ROM/test-disk package. Historical generated root files have been removed from source control. The package is for local development, not a public deployment;
 check ROM and disk-image distribution rights before publishing.
 
 ## Browser fast mode and performance

@@ -1,0 +1,88 @@
+name: WASM build and release preparation
+on:
+  push:
+    branches: [emscripten]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      include_roms:
+        description: "Include required ROMs only after confirming redistribution rights"
+        type: boolean
+        default: false
+      deploy_pages:
+        description: "Deploy the reviewed static emulator to GitHub Pages (requires ROMs)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Emscripten 4.0.20
+        run: |
+          git clone --depth 1 --branch 4.0.20 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.20
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.20
+          echo "EMSDK_DIR=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+      - name: Build versioned package
+        env:
+          INCLUDE_ROMS: ${{ inputs.include_roms }}
+          DEPLOY_PAGES: ${{ inputs.deploy_pages }}
+        run: |
+          if [ "$DEPLOY_PAGES" = true ] && [ "$INCLUDE_ROMS" != true ]; then
+            echo "Pages deployment requires an explicit ROM inclusion decision." >&2
+            exit 1
+          fi
+          if [ "$INCLUDE_ROMS" = true ]; then
+            python3 tools/package-release.py --include-roms
+          else
+            python3 tools/package-release.py
+          fi
+      - name: Modular emulator regression tests
+        run: |
+          for test in test_web_emulator.mjs test_web_basic.mjs test_web_peripherals.mjs test_web_fast.mjs test_web_cursor.mjs; do
+            node "$test"
+          done
+      - name: Upload release candidates
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: beebjit-wasm-release-candidates
+          path: |
+            release/*.tgz
+            release/*-static.zip
+          if-no-files-found: error
+      - name: Configure Pages
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_pages && inputs.include_roms
+        uses: actions/configure-pages@v5
+      - name: Upload Pages artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_pages && inputs.include_roms
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: release/package
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_pages && inputs.include_roms
+    needs: build
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

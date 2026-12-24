@@ -14,3 +14,11 @@ Most files in the datasheets/, roms/, and test/ directories are not part of
 beebjit itself. They are included in the repository for convenience, and subject
 to their own individual copyrights and licenses. If there is something checked
 in that should not be, let me know and I will remove it.
+
+BeebJIT WASM is a modified port of BeebJIT, with Emscripten web platform
+support, a WASM JIT, reusable browser API and standalone frontend. The
+modifications span the earlier Emscripten work and December 2026.
+The modified emulator is distributed under GPL version 3; the complete
+licence text is in LICENSE.GPL-3.0. See CREDITS and README-WASM.md for
+upstream attribution and the history of the port. Third-party ROMs,
+test media and documentation are not covered by this declaration.

@@ -23,3 +23,11 @@ win/
 /dist-profile/
 
 /dist-api/
+
+# Historical root builds, release staging and OS metadata.
+/beebjit.data
+/beebjit.html
+/beebjit.js
+/beebjit.wasm
+/release/
+.DS_Store
