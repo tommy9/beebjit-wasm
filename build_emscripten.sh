@@ -3,6 +3,7 @@ set -eu
 
 # Resolve paths independently of the caller's working directory.
 cd "$(dirname "$0")"
+source_dir=$(pwd -P)
 requested_cache="${EM_CACHE:-}"
 if ! command -v emcc >/dev/null 2>&1; then
     EMSDK_DIR="${EMSDK_DIR:-$HOME/Downloads/emsdk}"
@@ -10,10 +11,19 @@ if ! command -v emcc >/dev/null 2>&1; then
         echo "Set EMSDK_DIR or activate Emscripten before building." >&2
         exit 1
     fi
-    # emsdk_env.sh is not guaranteed to be nounset-safe.
+    # emsdk_env.sh locates itself using Bash/Zsh-specific facilities; Dash
+    # (Ubuntu /bin/sh) can only locate it when sourced in the SDK directory.
+    # Source in that directory, then return to the source tree. Do not hide
+    # an activation failure behind a later "emcc: not found" error.
+    cd "$EMSDK_DIR"
     set +u
-    . "$EMSDK_DIR/emsdk_env.sh"
+    . ./emsdk_env.sh
     set -u
+    cd "$source_dir"
+fi
+if ! command -v emcc >/dev/null 2>&1; then
+    echo "Emscripten activation failed: emcc is not on PATH." >&2
+    exit 1
 fi
 
 if [ -n "$requested_cache" ]; then
