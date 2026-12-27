@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist-api"
 OUT = ROOT / "release"
 STAGE = OUT / "package"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 REPOSITORY = "https://github.com/tommy9/beebjit-wasm"
 FILES = (
     "beebjit.mjs", "beebjit.wasm", "emulator.mjs", "emulator.d.mts",
