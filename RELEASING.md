@@ -1,6 +1,6 @@
 # BeebJIT WASM release preparation
 
-Version 0.1.0 is the initial versioned package (emulator ABI 6). The
+The local packaging default is 0.1.1 (emulator ABI 6). The
 upstream BeebJIT history is retained. The obsolete SDL builds, their
 preloaded media and the extra Imogen disc were removed from the fork's
 additional commit history; the existing upstream test fixtures remain
@@ -19,8 +19,8 @@ This rebuilds the modular API without compiler debugging paths (set
 WASM_DEBUG=1 for **local-only** debugging builds). It requires a
 clean checkout and fails if known host paths remain. It produces:
 
-* `release/beebjit-wasm-0.1.0.tgz` — npm package
-* `release/beebjit-wasm-0.1.0-static.zip` — static website
+* `release/beebjit-wasm-0.1.1.tgz` — npm package
+* `release/beebjit-wasm-0.1.1-static.zip` — static website
 * `release/package/` — unpacked website and package staging directory
 
 The package includes the complete GPL v3 licence, upstream notices,
@@ -56,40 +56,45 @@ variants as if they were distinct versions on an npm registry.
 For local installation:
 
 ```sh
-npm install /path/to/beebjit-wasm-0.1.0.tgz
+npm install /path/to/beebjit-wasm-0.1.1.tgz
 ```
 
-For the future Owlet integration, attach the reviewed archive as a
-versioned GitHub release asset; then use the exact archive URL in
-package.json. The package can also be published to npm later.
+Owlet installs a versioned GitHub release asset. The browser module loads
+WASM and ROM assets relative to itself.
 
-```js
-import { createEmulator } from "beebjit-wasm";
-import { attachDisplay } from "beebjit-wasm/browser";
-```
+## Release both sites
 
-The WASM/ROM loading uses module-relative URLs. A bundler may instead
-copy the installed package's runtime assets unchanged to a static
-directory and import the native ESM modules there. The release archive
-is not a replacement for Owlet's tokeniser/editor; that integration
-is the next milestone.
+Set up once after pushing the Owlet workflow to its default branch
+`wasm` and this workflow to `emscripten`. Keep GitHub Actions as the
+Pages source for both repositories. Create a fine-grained GitHub token
+for only `tommy9/owlet-editor-wasm` with **Actions → Read and write**.
+Save it in **beebjit-wasm → Settings → Secrets and variables → Actions**
+as a repository secret called `OWLET_ACTIONS_TOKEN`. Renew before expiry.
+Owlet uses its own workflow token to push the tested dependency to
+`wasm`. Branch rules must allow that push.
 
-## GitHub Actions and static hosting
+1. Push the emulator changes to `emscripten`.
+2. In Actions, run **WASM build and release preparation** on that branch.
+   Enter a new `release_version` such as `0.1.2` without the v prefix.
+   Confirm `include_roms` if redistribution is authorised. Entering a
+   version implies deployment even if `deploy_pages` is unchecked.
+3. Check the Owlet run linked in the last job summary. The BeebJIT run
+   finishes when Owlet has been dispatched. Owlet reports its own result.
 
-The workflow runs a stripped build and five modular API regression
-suites on pushes and pull requests. A manual run can create reviewed
-release archives and optionally deploy the static site. It does not
-publish a GitHub release automatically.
+The version overrides the local default without editing Python. The
+workflow tests the build, tags the selected commit, publishes both
+archives, deploys the standalone site and dispatches Owlet. Owlet checks
+the package and runs its build, unit tests, browser tests and publication
+audit before committing the lockfile and manifest and deploying Pages.
+Pull the new bot commit before editing Owlet locally.
 
-For Pages, in the fork's Settings → Pages, select GitHub Actions as
-the source. Run the workflow manually with both `include_roms` and
-`deploy_pages` enabled only if you have confirmed ROM redistribution
-rights. A ROM-free static ZIP can be hosted elsewhere after supplying
-your authorized ROMs. Serve .wasm as application/wasm; assets are all
-relative, and ordinary static hosting does not require special
-cross-origin isolation headers. HTTPS is suitable for browser audio.
+If the release is already published, retry the failed jobs only. For an
+Owlet failure, run **Owlet WASM CI and Pages** on `wasm` with the same
+`beebjit_version` and `deploy_pages` selected. A failed editor update
+leaves the standalone release in place. Never replace a published archive.
 
-The workflow installs the same pinned Emscripten SDK version and runs
-Node regressions. Browser compatibility and CLOCKSP measurements are
-separate manual checks. The original working checkout and backup
-bundle are intentionally not part of the release package.
+Leave the release version blank for the existing candidate build and
+optional standalone-only deployment. Pushes and pull requests just run
+CI. For a local versioned build use
+`python3 tools/package-release.py --version 0.1.2 --include-roms` in a clean
+checkout with the same ROM permission as above.

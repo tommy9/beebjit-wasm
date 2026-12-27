@@ -37,7 +37,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--include-roms", action="store_true",
                         help="Only use if those ROMs may be redistributed.")
+    parser.add_argument("--version", default=VERSION, help="Release version (X.Y.Z)")
     args = parser.parse_args()
+    version = args.version
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
+        parser.error("Expected a numeric X.Y.Z version without a v prefix")
     if git("status", "--porcelain"):
         raise SystemExit("Commit source changes before building a release.")
     commit = git("rev-parse", "HEAD")
@@ -74,7 +78,7 @@ def main():
         + "\n".join("roms/" + name for name in ROM_FILES) + "\n"
     )
     manifest = {
-        "name": "beebjit-wasm", "version": VERSION, "type": "module",
+        "name": "beebjit-wasm", "version": version, "type": "module",
         "description": "BeebJIT WebAssembly emulator and reusable browser API",
         "license": "GPL-3.0-only", "repository": {"type": "git", "url": REPOSITORY + ".git"},
         "homepage": REPOSITORY, "main": "./emulator.mjs", "types": "./emulator.d.mts",
@@ -85,7 +89,7 @@ def main():
         },
     }
     (STAGE / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    source = {"version": VERSION, "commit": commit, "source": f"{REPOSITORY}/tree/{commit}",
+    source = {"version": version, "commit": commit, "source": f"{REPOSITORY}/tree/{commit}",
               "build": "WASM_API=1 WASM_DEBUG=0 ./build_emscripten.sh",
               "emscripten": json.loads((DIST / "BUILD-INFO.json").read_text())["emscripten"], "romsIncluded": args.include_roms}
     (STAGE / "SOURCE.json").write_text(json.dumps(source, indent=2) + "\n")
@@ -99,7 +103,7 @@ def main():
     # Use distinct output filenames so a ROM-included pack can't be confused
     # with the default ROM-free release. npm retains the same package identity.
     suffix = "-with-roms" if args.include_roms else ""
-    target = OUT / f"beebjit-wasm-{VERSION}{suffix}.tgz"
+    target = OUT / f"beebjit-wasm-{version}{suffix}.tgz"
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         npm_env = dict(os.environ, npm_config_cache=str(OUT / ".npm-cache"))
         result = subprocess.check_output(
@@ -107,7 +111,7 @@ def main():
              "--pack-destination", tmp, "--json"], cwd=ROOT, env=npm_env, text=True)
         filename = json.loads(result)[0]["filename"]
         (Path(tmp) / filename).replace(target)
-    archive = OUT / f"beebjit-wasm-{VERSION}{suffix}-static.zip"
+    archive = OUT / f"beebjit-wasm-{version}{suffix}-static.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for p in sorted(STAGE.rglob("*")):
             if p.is_file():
