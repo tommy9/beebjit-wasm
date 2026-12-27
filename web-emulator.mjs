@@ -357,7 +357,8 @@ class Machine {
             // Drop debt after a background tab/resume. Do not burst-catch-up.
             if (elapsed > 100 || this.#pace !== "realtime") this.#debt = 0;
             else this.#debt = Math.min(200000, this.#debt + elapsed * 2000);
-            const until = time + 10;
+            // Match the original browser harness's Fast mode work budget.
+            const until = time + (this.#pace === "fast" ? 12 : 10);
             while (!this.#stopped && now() < until) {
                 this.#advanceClock(now());
                 const budget = this.#pace !== "realtime" ? SLICE :
